@@ -5,7 +5,7 @@ import {archiveScript, getLibrary, libraryScope, loadScript, writeLibrary} from 
 import {extractSentMemory} from './context-memory.js';
 import {chapterProgress, replyHash, replySource, restartProgress, stripChapterMarkers} from './chapter-progress.js';
 import {chapterCheckMessages, readChapterDecision} from './chapter-check.js';
-import {apiCompletion, apiPreset, readApiPresets} from './openai-api.js';
+import {apiCompletion, apiPreset} from './openai-api.js';
 import {mountApiSettings} from './api-settings.js';
 
 const context = () => globalThis.SillyTavern?.getContext?.();
@@ -225,14 +225,14 @@ function draftFromForm(form) {
     scenes:[...form.querySelectorAll('input[name="scenes"]:checked')].map(input => input.value),
     outputLimit:Number(form.elements.outputLimit.value),
     timeline:form.elements.timeline.value,
-    ...Object.fromEntries(['request','must','avoid','ending','profileId','checkPresetId'].map(key => [key, form.elements[key].value])),
+    ...Object.fromEntries(['request','must','avoid','ending'].map(key => [key, form.elements[key].value])),
   };
 }
 
 function saveDraft(form) {
   if (job || !sameChat(owner)) return;
   const state = readState(owner.metadata[metadataKey]), draft = draftFromForm(form);
-  if (Object.keys(draft).some(k => JSON.stringify(draft[k]) !== JSON.stringify(state.draft[k]))) save(owner, {...state,draft});
+  if (Object.keys(draft).some(k => JSON.stringify(draft[k]) !== JSON.stringify(state.draft[k]))) save(owner, {...state,draft:{...state.draft,...draft}});
 }
 
 function planPreview(plan, stage, mode) {
@@ -276,35 +276,10 @@ function refreshChapterIndicator() {
   }
 }
 
-function draftForm(state, ctx, canArchive) {
+function draftForm(state) {
   const draft = state.draft, [, , premise] = templateById(draft.template);
-  const presets = readApiPresets();
-  const connections = [...profiles(ctx), ...presets.map(p => ({id:'api:' + p.id,name:p.name + ' · ' + p.model}))];
-  const missing = draft.profileId && !connections.some(p => p.id === draft.profileId);
-  const missingCheck = draft.checkPresetId && !presets.some(p => p.id === draft.checkPresetId);
   const fields = [['must','必有桥段',240],['avoid','避雷',240],['ending','结局偏好',120]];
-  return `<form class="sa-form">
-    <fieldset class="sa-models" aria-labelledby="sa-model-title" ${job ? 'disabled' : ''}>
-      <div class="sa-models-top">
-        <h3 id="sa-model-title">模型连接</h3>
-        <button type="button" data-action="api-settings">管理 API 预设</button>
-      </div>
-      <div class="sa-models-fields">
-        <label class="sa-field"><span>生成剧本</span>
-          <select name="profileId"><option value="">酒馆主 API（当前连接）</option>
-          ${connections.map(p => `<option value="${escape(p.id)}" ${p.id === draft.profileId ? 'selected' : ''}>${escape(p.name)}</option>`).join('')}
-          ${missing ? `<option selected value="${escape(draft.profileId)}">原连接不可用，请重新选择</option>` : ''}</select>
-        </label>
-        <label class="sa-field"><span>每轮剧本核对</span>
-          <select name="checkPresetId" aria-describedby="sa-check-note"><option value="">酒馆主 API（随正文核对）</option>
-          ${presets.map(p => `<option value="${escape(p.id)}" ${p.id === draft.checkPresetId ? 'selected' : ''}>${escape(p.name + ' · ' + p.model)}</option>`).join('')}
-          ${missingCheck ? `<option selected value="${escape(draft.checkPresetId)}">原预设不可用，请重新选择</option>` : ''}</select>
-        </label>
-      </div>
-      <p class="sa-hint" id="sa-check-note">随正文核对不增加请求。启用主线后，自定义核对每条正文最多额外请求一次。</p>
-    </fieldset>
-    ${outline(state, canArchive)}
-    <fieldset ${job ? 'disabled' : ''}>
+  return `<form class="sa-form"><fieldset ${job ? 'disabled' : ''}>
     <label class="sa-field"><span>剧情模板</span>
       <select name="template">${templates.map(([id,label]) => `<option value="${id}" ${id === draft.template ? 'selected' : ''}>${label}</option>`).join('')}</select>
     </label>
@@ -436,23 +411,23 @@ function render() {
   if (!dialog) return;
   const chat = currentChat(), state = chapterState(chat);
   const body = dialog.querySelector('.sa-body'), scroll = body.scrollTop;
-  const open = [...body.querySelectorAll('.sa-controls')].map(element => element.open);
+  const open = [...body.querySelectorAll('.sa-form .sa-controls')].map(element => element.open);
   const toggle = dialog.querySelector('[data-action="toggle"]');
   toggle.disabled = !chat;
   toggle.setAttribute('aria-checked', String(state.enabled));
   toggle.textContent = !chat ? '未打开聊天' : !state.enabled ? '已关闭' : state.plan ? '已启用' : '已启用 · 待生成';
   if (closeApiView) return;
   const scope = chat && libraryScope(chat.ctx);
-  if (!chat) {
-    body.innerHTML = '<div class="sa-library-top"><button type="button" data-action="api-settings">管理 API 预设</button></div>'
-      + '<p class="sa-empty">打开一段聊天后，就能选择生成剧本和每轮核对的模型。</p>';
-  } else if (scope && libraryOpen) {
+  if (scope && libraryOpen) {
     body.innerHTML = libraryPanel(chat);
   } else {
-    const library = scope ? '<div class="sa-library-top"><button type="button" data-action="library-open">剧本库</button></div>' : '';
-    body.innerHTML = library + draftForm(state, chat.ctx, scope);
+    const library = scope ? '<button type="button" data-action="library-open">剧本库</button>' : '';
+    const api = '<button type="button" data-action="api-settings"' + (job ? ' disabled' : '') + '>管理 API</button>';
+    const content = chat ? outline(state, scope) + draftForm(state)
+      : '<p class="sa-empty">先打开一个角色或群聊，主线会跟随当前聊天保存。</p>';
+    body.innerHTML = '<div class="sa-library-top">' + library + api + '</div>' + content;
   }
-  [...body.querySelectorAll('.sa-controls')].forEach((element,i) => {element.open = Boolean(open[i]);});
+  [...body.querySelectorAll('.sa-form .sa-controls')].forEach((element,i) => {element.open = Boolean(open[i]);});
   body.scrollTop = scroll;
   const statusNode = dialog.querySelector('.sa-status');
   statusNode.textContent = status?.text || (chat && libraryOpen ? '收藏、查看和使用剧本都不会调用模型。' : '');
@@ -490,13 +465,25 @@ function showApiView() {
   if (form) saveDraft(form);
   const body = dialog.querySelector('.sa-body');
   dialog.querySelector('.sa-footer').hidden = true;
-  closeApiView = mountApiSettings(body, context, () => {
-    resetApiView();
-    render();
-    dialog.querySelector('[data-action="api-settings"]')?.focus();
+  const target = sameChat(owner) ? owner : null;
+  const routing = target ? {
+    draft:readState(target.metadata[metadataKey]).draft,
+    profiles:profiles(target.ctx),
+    change(name, value) {
+      const state = readState(target.metadata[metadataKey]);
+      save(target,{...state,draft:{...state.draft,[name]:value}});
+    },
+  } : null;
+  closeApiView = mountApiSettings(body, {
+    context, routing,
+    back() {
+      resetApiView();
+      render();
+      dialog.querySelector('[data-action="api-settings"]')?.focus();
+    },
   });
   body.scrollTop = 0;
-  body.querySelector('[data-api-saved]').focus();
+  body.querySelector('[data-api-action="back"]').focus({preventScroll:true});
 }
 
 function resetApiView() {
@@ -629,7 +616,7 @@ function openDialog() {
       try {
         if (event.target.name === 'template') {
           const state = readState(owner.metadata[metadataKey]), draft = draftFromForm(form);
-          save(owner, {...state,draft:{...draft,values:templateValues(draft.template)}});
+          save(owner, {...state,draft:{...state.draft,...draft,values:templateValues(draft.template)}});
           render();
           dialog.querySelector('[name="template"]')?.focus();
         } else {

@@ -1,10 +1,16 @@
 import {apiBase, listApiModels, readApiPresets, removeApiPreset, saveApiPreset} from './openai-api.js';
 
-export function mountApiSettings(container, context, back) {
+export function mountApiSettings(container, {context, back, routing}) {
   container.innerHTML = `<section class="sa-api-settings">
-    <div class="sa-library-top"><h3>API 预设</h3><button type="button" data-api-action="back">返回模型连接</button></div>
-    <p class="sa-api-note">保存自定义连接后，返回「模型连接」即可分别选择生成剧本和每轮核对用的 API。</p>
-    <label class="sa-field">预设<select data-api-saved></select></label>
+    <div class="sa-library-top"><h3>管理 API</h3><button type="button" data-api-action="back">返回主页</button></div>
+    <section class="sa-models" aria-label="当前聊天的模型连接">
+      <div class="sa-models-fields">
+        <label class="sa-field"><span>生成剧本</span><select name="profileId" ${routing ? '' : 'disabled'}></select></label>
+        <label class="sa-field"><span>每轮剧本核对</span><select name="checkPresetId" aria-describedby="sa-check-note" ${routing ? '' : 'disabled'}></select></label>
+      </div>
+      <p class="sa-hint" id="sa-check-note">${routing ? '随正文核对不增加请求。启用主线后，自定义核对每条正文最多额外请求一次。' : '打开一段聊天后，可以为它分别选择模型连接。'}</p>
+    </section>
+    <label class="sa-field">API 预设<select data-api-saved></select></label>
     <form class="sa-api-form">
       <label class="sa-field">预设名称<input name="name" type="text" maxlength="64" placeholder="例如：大纲模型"></label>
       <label class="sa-field">OpenAI 兼容接口地址<input name="base" type="text" placeholder="https://example.com/v1" spellcheck="false"></label>
@@ -31,11 +37,29 @@ export function mountApiSettings(container, context, back) {
   const saved = panel.querySelector('[data-api-saved]'), models = panel.querySelector('[data-api-models]');
   const remove = panel.querySelector('[data-api-action="delete"]'), clearKey = form.elements.clearKey;
   const status = panel.querySelector('[data-api-status]');
+  const routeControls = panel.querySelectorAll('.sa-models select');
+  const selectedRoutes = {
+    profileId:routing?.draft.profileId || '',
+    checkPresetId:routing?.draft.checkPresetId || '',
+  };
   let job = null, confirming = false;
 
   function report(message = '', error = false) {
     status.textContent = message;
     status.classList.toggle('sa-error', error);
+  }
+
+  function syncRoutes(entries) {
+    const profiles = (routing?.profiles || []).map(profile => [profile.name,profile.id]);
+    for (const select of routeControls) {
+      const generating = select.name === 'profileId';
+      const chosen = selectedRoutes[select.name];
+      const options = generating ? [['酒馆主 API（当前连接）',''],...profiles] : [['酒馆主 API（随正文核对）','']];
+      for (const preset of entries) options.push([preset.name + ' · ' + preset.model,generating ? 'api:' + preset.id : preset.id]);
+      if (!options.some(([, id]) => id === chosen)) options.push(['原连接不可用，请重新选择',chosen]);
+      select.replaceChildren(...options.map(([name,id]) => new Option(name,id)));
+      select.value = chosen;
+    }
   }
 
   function cancelList() {
@@ -53,6 +77,7 @@ export function mountApiSettings(container, context, back) {
   function edit(id = '') {
     resetModels();
     const entries = readApiPresets(), current = entries.find(item => item.id === id);
+    syncRoutes(entries);
     saved.replaceChildren(new Option('新建预设',''), ...entries.map(item => new Option(item.name,item.id)));
     saved.value = current?.id || '';
     form.elements.name.value = current?.name || '';
@@ -75,6 +100,16 @@ export function mountApiSettings(container, context, back) {
     return {name:name.value,base:base.value,model:model.value,key:key.value,clearKey:clearKey.checked,direct:transport.value === 'direct',tokenField:tokenField.value};
   }
 
+  for (const select of routeControls) select.addEventListener('change', () => {
+    if (!routing) return;
+    try {
+      routing.change(select.name,select.value);
+      selectedRoutes[select.name] = select.value;
+    } catch (error) {
+      select.value = selectedRoutes[select.name];
+      report(error.message,true);
+    }
+  });
   saved.addEventListener('change', () => edit(saved.value));
   models.addEventListener('change', () => { if (models.value) form.elements.model.value = models.value; });
   for (const key of ['base','key','transport','clearKey']) form.elements[key].addEventListener('change',resetModels);
