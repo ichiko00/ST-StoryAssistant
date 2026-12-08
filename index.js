@@ -1,5 +1,5 @@
 import {dimensions, sceneIdeas, templates, templateById, templateValues} from './templates.js';
-import {applyPlan, buildRequest, getStoryContext, metadataKey, parsePlan, promptKey, readState, responseLength, restorePrevious, stagePrompt, storyTypes} from './story.js';
+import {applyPlan, buildRequest, defaultOutputLimit, describePlanError, getStoryContext, metadataKey, outputLimits, parsePlan, promptKey, readState, restorePrevious, stagePrompt, storyTypes} from './story.js';
 
 import {archiveScript, getLibrary, libraryScope, loadScript, writeLibrary} from './library.js';
 
@@ -68,11 +68,11 @@ async function requestPlan(ctx, draft, payload, signal) {
     if (!profiles(ctx).some(p => p.id === draft.profileId)) throw Error('所选连接已不可用，请重新选择。');
     const messages = [{role:'system',content:payload.system},{role:'user',content:payload.input}];
     const prompt = manager.constructPrompt?.(messages, draft.profileId) ?? messages;
-    const reply = await manager.sendRequest(draft.profileId, prompt, responseLength, {stream:false, signal});
+    const reply = await manager.sendRequest(draft.profileId, prompt, draft.outputLimit, {stream:false, signal});
     return typeof reply === 'string' ? reply : reply?.content ?? reply?.choices?.[0]?.message?.content;
   }
   if (!ctx.generateRaw) throw Error('当前酒馆版本没有提供后台生成接口。');
-  return ctx.generateRaw({prompt:payload.input, systemPrompt:payload.system, responseLength, trimNames:false, signal});
+  return ctx.generateRaw({prompt:payload.input, systemPrompt:payload.system, responseLength:draft.outputLimit, trimNames:false, signal});
 }
 
 async function generate(revise) {
@@ -85,7 +85,8 @@ async function generate(revise) {
   const task = {controller:new AbortController(), target};
   job = task;
   const contextNote = story.recent.length ? '近期正文 ' + story.recent.length + ' 条' : story.opening ? '开场白' : '角色设定';
-  status = {text:(revise ? '正在调整剩余阶段' : '正在生成隐藏大纲') + '… 已读取：' + contextNote + (story.summary ? '、已有摘要' : '')};
+  const inputLength = payload.system.length + payload.input.length;
+  status = {text:(revise ? '正在调整剩余阶段' : '正在生成隐藏大纲') + '… 已读取：' + contextNote + (story.summary ? '、已有摘要' : '') + '。请求约 ' + inputLength + ' 字符。'};
   render();
   try {
     const answer = await requestPlan(target.ctx, state.draft, payload, task.controller.signal);
@@ -97,8 +98,7 @@ async function generate(revise) {
     status = {text:revise ? '剩余阶段已调整。可以恢复上一版。' : updated.enabled ? '新主线已保存，将用于下一次正文生成。' : '大纲已保存。启用主线后，会在你下一次生成正文时生效。'};
   } catch (error) {
     if (job === task && sameChat(target) && !task.controller.signal.aborted) {
-      const message = error instanceof TypeError ? '连接失败，请检查酒馆当前的模型连接。' : String(error?.message || '生成失败。').slice(0, 220);
-      status = {text:message,error:true};
+      status = {text:describePlanError(error, state.draft.outputLimit),error:true};
     }
   } finally {
     if (job === task) {
@@ -119,6 +119,7 @@ function draftFromForm(form) {
     template:form.elements.template.value,
     values:Object.fromEntries(dimensions.map(([key]) => [key, Number(form.elements[key].value)])),
     scenes:[...form.querySelectorAll('input[name="scenes"]:checked')].map(input => input.value),
+    outputLimit:Number(form.elements.outputLimit.value),
     ...Object.fromEntries(['request','must','avoid','ending','profileId'].map(key => [key, form.elements[key].value])),
   };
 }
@@ -200,6 +201,9 @@ function draftForm(state, ctx) {
       <select name="profileId"><option value="">酒馆当前文字连接</option>
       ${connections.map(p => `<option value="${escape(p.id)}" ${p.id === draft.profileId ? 'selected' : ''}>${escape(p.name)}</option>`).join('')}
       ${missing ? `<option selected value="${escape(draft.profileId)}">原连接不可用，请重新选择</option>` : ''}</select>
+    </label>
+    <label class="sa-field"><span>大纲输出上限 <small>Token，含思考</small></span>
+      <select name="outputLimit">${outputLimits.map(limit => `<option value="${limit}" ${limit === draft.outputLimit ? 'selected' : ''}>${limit}${limit === defaultOutputLimit ? '（默认）' : ''}</option>`).join('')}</select>
     </label>
   </fieldset></form>`;
 }

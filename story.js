@@ -3,7 +3,8 @@ import {dimensions, sceneIdeas, templateById, templateValues} from './templates.
 export const metadataKey = 'storyAssistant';
 export const promptKey = 'story-assistant.current-stage';
 export const storyTypes = new Set(['normal', 'regenerate', 'swipe', 'continue']);
-export const responseLength = 1800;
+export const outputLimits = [1800, 4096, 8192];
+export const defaultOutputLimit = 4096;
 const draftFieldLimits = {request:900, must:240, avoid:240, ending:120, profileId:128};
 const planLimits = {title:48, arc:260};
 const stageLimits = {title:36, goal:72, opportunity:65, alternative:52, doneWhen:65, spoiler:160, revealWhen:100};
@@ -29,7 +30,9 @@ export function normalizeDraft(value) {
   }
   const chosen = Array.isArray(value?.scenes) ? value.scenes : [];
   const scenes = sceneIdeas.filter(([id]) => chosen.includes(id)).map(([id]) => id);
-  return {...bounded(value, draftFieldLimits), template, values, scenes};
+  const requested = Number(value?.outputLimit);
+  const outputLimit = outputLimits.includes(requested) ? requested : defaultOutputLimit;
+  return {...bounded(value, draftFieldLimits), template, values, scenes, outputLimit};
 }
 
 function normalizePlan(value) {
@@ -51,6 +54,17 @@ function normalizeRoute(value) {
 export function readState(value) {
   const previous = normalizeRoute(value?.previous);
   return {version:1, draft:normalizeDraft(value?.draft), ...normalizeRoute(value), previous:previous.plan ? previous : null};
+}
+
+export function describePlanError(error, outputLimit) {
+  const messages = [error?.message, error?.cause?.message].filter(value => typeof value === 'string');
+  if (messages.some(message => /MAX[_ ]TOKENS|model\.output_truncated/i.test(message))) {
+    const suggestion = outputLimit < outputLimits.at(-1)
+      ? '可以调高大纲输出上限后手动重试，或选思考负担更低的连接。'
+      : '可改用思考负担更低的大纲连接后手动重试。';
+    return '模型耗尽了大纲的输出额度，思考也计入上限。' + suggestion;
+  }
+  return error instanceof TypeError ? '连接失败，请检查酒馆当前的模型连接。' : (messages[0] || '生成失败。').slice(0, 220);
 }
 
 export function parsePlan(response, expectedStages = null) {

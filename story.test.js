@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {applyPlan, buildRequest, getStoryContext, parsePlan, readState, restorePrevious, stagePrompt} from './story.js';
+import {applyPlan, buildRequest, describePlanError, getStoryContext, parsePlan, readState, restorePrevious, stagePrompt} from './story.js';
 import {archiveScript, getLibrary, libraryScope, loadScript, writeLibrary} from './library.js';
 import {dimensions, templates, templateValues} from './templates.js';
 
@@ -86,6 +86,18 @@ test('revision only sends a short outline and keeps completed stages and their n
   assert.equal(revised.enabled,true);
   assert.match(stagePrompt(revised),/新二/);
   assert.deepEqual(restorePrevious(revised),initial);
+});
+
+test('outlining output cap upgrades existing chats and gives useful guidance when the provider truncates', () => {
+  assert.equal(readState().draft.outputLimit,4096);
+  assert.equal(readState({draft:{outputLimit:'8192'}}).draft.outputLimit,8192);
+  assert.equal(readState({draft:{outputLimit:1800}}).draft.outputLimit,1800);
+  assert.equal(readState({draft:{outputLimit:99999}}).draft.outputLimit,4096);
+  const provider = new Error('model.output_truncated: Google Vertex AI reached MAX_TOKENS before returning visible output');
+  assert.match(describePlanError(provider,4096),/思考也计入上限.*调高大纲输出上限/);
+  const wrapped = new Error('API request failed',{cause:provider});
+  assert.match(describePlanError(wrapped,8192),/思考也计入上限.*更低的大纲连接/);
+  assert.equal(describePlanError(Error('连接失败'),4096),'连接失败');
 });
 
 test('invalid or truncated generations are rejected without constructing state', () => {
