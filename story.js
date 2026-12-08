@@ -1,6 +1,6 @@
 import {dimensions, sceneIdeas, templateById, templateValues} from './templates.js';
 import {memoryLimit} from './context-memory.js';
-import {chapterMarker, normalizeProgressKey} from './chapter-progress.js';
+import {chapterMarker, normalizeProgressKey, normalizeVerified} from './chapter-progress.js';
 
 export const metadataKey = 'storyAssistant';
 export const promptKey = 'story-assistant.current-stage';
@@ -18,7 +18,7 @@ const defaultTimeline = 'month';
 const maxChapters = Math.max(...timelines.map(([, , count]) => count));
 const timelineEntry = id => timelines.find(([key]) => key === id);
 export const timelineLabel = id => timelineEntry(id)?.[1] || '';
-const draftFieldLimits = {request:900, must:240, avoid:240, ending:120, profileId:128};
+const draftFieldLimits = {request:900, must:240, avoid:240, ending:120, profileId:128, checkPresetId:128};
 const planFields = ['title','arc'];
 const chapterFields = ['title','period','goal','opportunity','alternative','doneWhen','spoiler','revealWhen'];
 
@@ -78,7 +78,7 @@ function normalizePlan(value) {
 function normalizeRoute(value) {
   const plan = normalizePlan(value?.plan);
   const stage = plan ? Math.min(plan.stages.length - 1, Math.max(0, Math.floor(Number(value?.stage) || 0))) : 0;
-  return {plan, stage, enabled: value?.enabled === true, progressKey:normalizeProgressKey(value?.progressKey)};
+  return {plan, stage, enabled: value?.enabled === true, progressKey:normalizeProgressKey(value?.progressKey), verified:normalizeVerified(value?.verified)};
 }
 
 export function readState(value) {
@@ -111,7 +111,7 @@ export function parsePlan(response, expectedChapters = null, timeline = '') {
   return {...plan, timeline};
 }
 
-function prose(raw) {
+export function storyText(raw) {
   return String(raw ?? '').replace(/<(think|thinking|foundation|tts|status|statusbar|状态栏|branches|details|theater|小剧场|snow|phone|bbi_image)(?=[\s>])[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
     .replace(/<!--[\s\S]*?-->|<[^>\n]{1,250}>/g, ' ').replace(/\s+/g, ' ').trim();
 }
@@ -122,24 +122,24 @@ export function getStoryContext(ctx, sentMemory = '') {
   const result = {
     player: forPrompt(ctx.name1, 80),
     character: forPrompt(ctx.name2, 100),
-    persona: forPrompt(prose(ctx.powerUserSettings?.persona_description), 480),
-    description: forPrompt(prose(card?.description), 950),
-    personality: forPrompt(prose(card?.personality), 320),
-    scenario: forPrompt(prose(card?.scenario), 650),
-    summary: forPrompt(prose(sentMemory), memoryLimit),
+    persona: forPrompt(storyText(ctx.powerUserSettings?.persona_description), 480),
+    description: forPrompt(storyText(card?.description), 950),
+    personality: forPrompt(storyText(card?.personality), 320),
+    scenario: forPrompt(storyText(card?.scenario), 650),
+    summary: forPrompt(storyText(sentMemory), memoryLimit),
     opening: '',
     recent: [],
   };
   for (let i = chat.length - 1; !result.summary && i >= 0; i--) {
     const summary = chat[i].extra?.memory;
-    if (typeof summary === 'string' && summary.trim()) { result.summary = forPrompt(prose(summary), 900); break; }
+    if (typeof summary === 'string' && summary.trim()) { result.summary = forPrompt(storyText(summary), 900); break; }
   }
   const history = chat.slice(result.summary ? -2 : -3);
-  if (!result.summary && chat.length > history.length) result.opening = forPrompt(prose(chat[0]?.mes), 300);
+  if (!result.summary && chat.length > history.length) result.opening = forPrompt(storyText(chat[0]?.mes), 300);
   let remaining = result.summary ? 1400 : 2200;
   for (let i = history.length - 1; i >= 0 && remaining > 0; i--) {
     const message = history[i];
-    const plain = prose(message.mes);
+    const plain = storyText(message.mes);
     const budget = Math.min(i === history.length - 1 ? (result.summary ? 900 : 1200) : 650, remaining);
     const content = plain.length > budget && budget > 100
       ? plain.slice(0, Math.floor(budget / 3)) + '…' + plain.slice(1 - Math.ceil(budget * 2 / 3))
@@ -149,7 +149,7 @@ export function getStoryContext(ctx, sentMemory = '') {
       remaining -= content.length;
     }
   }
-  if (!result.recent.length && !chat.length) result.opening = forPrompt(prose(card?.first_mes), 1400);
+  if (!result.recent.length && !chat.length) result.opening = forPrompt(storyText(card?.first_mes), 1400);
   return result;
 }
 
@@ -206,7 +206,7 @@ export function restorePrevious(state) {
   return {...state, plan:state.previous.plan, stage:state.previous.stage, previous:null};
 }
 
-export function stagePrompt(state) {
+export function stagePrompt(state, {inlineCheck = true} = {}) {
   const stage = state.enabled && !state.completed && state.plan?.stages[state.stage];
   if (!stage) return '';
   const boundary = forPrompt(state.plan.boundary, 60);
@@ -219,7 +219,7 @@ export function stagePrompt(state) {
     '本章分多轮展开。每轮推进一小步，尊重玩家改道，不擅自跳时间。',
     state.stage < state.plan.stages.length - 1 ? '本章只处理局部事件，整体主线留到最后一章收束。' : '收尾随角色行动和玩家选择逐步展开。',
     boundary ? '避雷：' + boundary + '。' : '',
-    ...(state.progressKey ? [
+    ...(inlineCheck && state.progressKey ? [
       '本章完成条件：' + promptExcerpt(stage.doneWhen, 100),
       '仅当正文已明确满足完成条件时，在回复末尾另起一行输出 ' + chapterMarker(state.progressKey, state.stage)
         + '。未完成就省略。不为达标加速，不解释判定，保留原格式。',

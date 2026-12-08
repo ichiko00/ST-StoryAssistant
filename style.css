@@ -116,7 +116,7 @@
 .sa-form fieldset { margin: 0; padding: 0; border: 0; min-inline-size: 0; display: grid; gap: 11px; }
 .sa-field { display: grid; gap: 4px; min-inline-size: 0; font-weight: 650; }
 .sa-field small { font-weight: 400; color: var(--sa-muted); }
-#story-assistant-dialog .sa-field :is(select, textarea, input[type="text"]) {
+#story-assistant-dialog .sa-field :is(select, textarea, input[type="text"], input[type="password"]) {
   width: 100%;
   min-height: 40px;
   margin: 0;
@@ -140,7 +140,7 @@
     linear-gradient(135deg, var(--sa-muted) 50%, transparent 50%) right 12px center / 5px 5px no-repeat,
     var(--sa-field) !important;
 }
-#story-assistant-dialog .sa-field :is(select, textarea, input[type="text"]):disabled {
+#story-assistant-dialog .sa-field :is(select, textarea, input[type="text"], input[type="password"]):disabled {
   --sa-field: var(--sa-disabled-surface);
   --sa-ink: var(--sa-disabled-ink);
 }
@@ -239,6 +239,11 @@
 .sa-library-list { display: grid; gap: 8px; }
 .sa-dialog .sa-library-list button { display: grid; gap: 3px; text-align: start; white-space: normal; overflow-wrap: anywhere; --sa-button-bg: var(--sa-card); }
 .sa-library-list small { color: var(--sa-muted); }
+#story-assistant-dialog [hidden] { display: none !important; }
+.sa-api-settings, .sa-api-form { display: grid; min-inline-size: 0; gap: 12px; }
+.sa-api-settings .sa-library-top { margin: 0; }
+.sa-api-note { margin: 0; color: var(--sa-muted); font-size: 13px; }
+.sa-api-settings input { box-sizing: border-box; min-inline-size: 0; }
 .sa-library-name-row { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: end; gap: 8px; margin-bottom: 14px; }
 @media (max-width: 460px) {
   .sa-dialog { inline-size: calc(100vw - 16px); max-block-size: calc(100dvh - 18px); border-radius: 16px; }

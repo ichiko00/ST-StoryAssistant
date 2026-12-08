@@ -3,7 +3,10 @@ import {applyPlan, buildRequest, defaultOutputLimit, describePlanError, getStory
 
 import {archiveScript, getLibrary, libraryScope, loadScript, writeLibrary} from './library.js';
 import {extractSentMemory} from './context-memory.js';
-import {chapterProgress, restartProgress, stripChapterMarkers} from './chapter-progress.js';
+import {chapterProgress, replyHash, replySource, restartProgress, stripChapterMarkers} from './chapter-progress.js';
+import {chapterCheckMessages, readChapterDecision} from './chapter-check.js';
+import {apiCompletion, apiPreset, readApiPresets} from './openai-api.js';
+import {mountApiSettings} from './api-settings.js';
 
 const context = () => globalThis.SillyTavern?.getContext?.();
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
@@ -19,7 +22,8 @@ let enabled = false, timer, mountTimer, dialog, owner, job, status = null, revea
 const removers = [], launchers = [];
 const registeredFormatters = new WeakSet();
 let libraryOpen = false, libraryItem = '', libraryReveal = false, libraryDelete = false;
-let requestOwner = null, memorySnapshot = null;
+let requestOwner = null, memorySnapshot = null, chapterTurn = null, closeApiView = null;
+const chapterChecks = new Set();
 
 function currentChat() {
   const ctx = context(), id = ctx?.getCurrentChatId?.() ?? ctx?.chatId;
@@ -76,7 +80,16 @@ function onGeneration(type, _options, dryRun) {
       state = updated;
     } catch (error) { feedback(error.message,true); }
   }
-  setPrompt(stagePrompt(chapterProgress(state, chat.chat, type)));
+  const progress = chapterProgress(state, chat.chat, type);
+  const checkId = state.draft.checkPresetId;
+  const last = chat.chat.at(-1);
+  const replacing = ['regenerate','swipe','continue'].includes(type) && last && !last.is_user && !last.is_system;
+  const firstFloor = chat.chat.length - Number(Boolean(replacing));
+  chapterTurn = state.enabled && state.progressKey && progress.plan && !progress.completed && checkId ? {
+    chat, checkId, firstFloor, stage:progress.stage, planKey:state.progressKey,
+    previous:replacing ? last.mes : null,
+  } : null;
+  setPrompt(stagePrompt(progress, {inlineCheck:!checkId}));
 }
 
 function captureMemory(data) {
@@ -89,6 +102,47 @@ function finishStoryRequest() {
   requestOwner = null;
   setPrompt();
   refreshChapterIndicator();
+}
+
+function cancelChapterChecks() {
+  chapterTurn = null;
+  for (const controller of chapterChecks) controller.abort();
+  chapterChecks.clear();
+}
+
+async function checkStoryReply(floor) {
+  const turn = chapterTurn;
+  if (!turn || !sameChat(turn.chat)) return;
+  const {chat, planKey, checkId, stage, firstFloor, previous} = turn;
+  const reply = chat.chat[floor];
+  if (floor < firstFloor || !reply || reply.is_user || reply.is_system || !reply.mes?.trim() || (floor === firstFloor && reply.mes === previous)) return;
+  chapterTurn = null;
+  const state = readState(chat.metadata[metadataKey]);
+  if (!state.enabled || state.progressKey !== planKey || state.draft.checkPresetId !== checkId) return;
+  const current = chapterProgress(state, chat.chat.slice(0,floor));
+  if (current.stage !== stage || current.completed) return;
+  const source = replySource(reply,floor), hash = replyHash(reply.mes);
+  if (state.verified.some(item => item.stage === stage && item.source === source && item.hash === hash)) return;
+  const messages = chapterCheckMessages(current,chat.chat,floor);
+  if (!messages) return;
+  const controller = new AbortController();
+  chapterChecks.add(controller);
+  try {
+    const output = await apiCompletion(chat.ctx,apiPreset(checkId),messages,1024,controller.signal);
+    if (!readChapterDecision(output) || controller.signal.aborted || !sameChat(chat)) return;
+    const latest = readState(chat.metadata[metadataKey]), selected = chat.chat[floor];
+    if (!latest.enabled || latest.progressKey !== planKey || latest.draft.checkPresetId !== checkId
+      || selected?.is_user || selected?.is_system || typeof selected?.mes !== 'string' || replyHash(selected.mes) !== hash
+      || replySource(selected,floor) !== source) return;
+    const beforeReply = chapterProgress(latest,chat.chat.slice(0,floor));
+    if (beforeReply.stage !== stage || beforeReply.completed) return;
+    save(chat,{...latest,verified:[...latest.verified,{stage,source,hash}]});
+    refreshChapterIndicator();
+  } catch (error) {
+    if (!controller.signal.aborted && sameChat(chat)) feedback('剧本核对失败：' + error.message,true);
+  } finally {
+    chapterChecks.delete(controller);
+  }
 }
 
 function historyChanged() {
@@ -107,10 +161,13 @@ function profiles(ctx) {
 }
 
 async function requestPlan(ctx, draft, payload, signal) {
+  const messages = [{role:'system',content:payload.system},{role:'user',content:payload.input}];
+  if (draft.profileId.startsWith('api:')) {
+    return apiCompletion(ctx,apiPreset(draft.profileId.slice(4)),messages,draft.outputLimit,signal);
+  }
   if (draft.profileId) {
     const manager = ctx.ConnectionManagerRequestService;
     if (!profiles(ctx).some(p => p.id === draft.profileId)) throw Error('所选连接已不可用，请重新选择。');
-    const messages = [{role:'system',content:payload.system},{role:'user',content:payload.input}];
     const prompt = manager.constructPrompt?.(messages, draft.profileId) ?? messages;
     const reply = await manager.sendRequest(draft.profileId, prompt, draft.outputLimit, {stream:false, signal});
     return typeof reply === 'string' ? reply : reply?.content ?? reply?.choices?.[0]?.message?.content;
@@ -168,7 +225,7 @@ function draftFromForm(form) {
     scenes:[...form.querySelectorAll('input[name="scenes"]:checked')].map(input => input.value),
     outputLimit:Number(form.elements.outputLimit.value),
     timeline:form.elements.timeline.value,
-    ...Object.fromEntries(['request','must','avoid','ending','profileId'].map(key => [key, form.elements[key].value])),
+    ...Object.fromEntries(['request','must','avoid','ending','profileId','checkPresetId'].map(key => [key, form.elements[key].value])),
   };
 }
 
@@ -210,7 +267,7 @@ function outline(state, canArchive) {
 }
 
 function refreshChapterIndicator() {
-  if (!dialog?.open || libraryOpen || !sameChat(owner)) return;
+  if (!dialog?.open || libraryOpen || closeApiView || !sameChat(owner)) return;
   const section = dialog.querySelector('[data-chapter-progress]');
   if (!section) return;
   const state = chapterState(owner);
@@ -221,7 +278,10 @@ function refreshChapterIndicator() {
 
 function draftForm(state, ctx) {
   const draft = state.draft, [, , premise] = templateById(draft.template);
-  const connections = profiles(ctx), missing = draft.profileId && !connections.some(p => p.id === draft.profileId);
+  const presets = readApiPresets();
+  const connections = [...profiles(ctx), ...presets.map(p => ({id:'api:' + p.id,name:p.name + ' · ' + p.model}))];
+  const missing = draft.profileId && !connections.some(p => p.id === draft.profileId);
+  const missingCheck = draft.checkPresetId && !presets.some(p => p.id === draft.checkPresetId);
   const fields = [['must','必有桥段',240],['avoid','避雷',240],['ending','结局偏好',120]];
   return `<form class="sa-form"><fieldset ${job ? 'disabled' : ''}>
     <label class="sa-field"><span>剧情模板</span>
@@ -264,6 +324,12 @@ function draftForm(state, ctx) {
       ${connections.map(p => `<option value="${escape(p.id)}" ${p.id === draft.profileId ? 'selected' : ''}>${escape(p.name)}</option>`).join('')}
       ${missing ? `<option selected value="${escape(draft.profileId)}">原连接不可用，请重新选择</option>` : ''}</select>
     </label>
+    <label class="sa-field"><span>每轮剧本核对</span>
+      <select name="checkPresetId"><option value="">正文内判断（无额外请求）</option>
+      ${presets.map(p => `<option value="${escape(p.id)}" ${p.id === draft.checkPresetId ? 'selected' : ''}>${escape(p.name + ' · ' + p.model)}</option>`).join('')}
+      ${missingCheck ? `<option selected value="${escape(draft.checkPresetId)}">原预设不可用，请重新选择</option>` : ''}</select>
+    </label>
+    <p class="sa-hint">选自定义 API 后，主线启用期间，每次正文生成完成会额外核对一次。</p>
     <label class="sa-field"><span>大纲输出上限 <small>Token，含思考</small></span>
       <select name="outputLimit">${outputLimits.map(limit => `<option value="${limit}" ${limit === draft.outputLimit ? 'selected' : ''}>${limit}${limit === defaultOutputLimit ? '（默认）' : ''}</option>`).join('')}</select>
     </label>
@@ -365,17 +431,21 @@ function render() {
   toggle.disabled = !chat;
   toggle.setAttribute('aria-checked', String(state.enabled));
   toggle.textContent = !chat ? '未打开聊天' : !state.enabled ? '已关闭' : state.plan ? '已启用' : '已启用 · 待生成';
+  if (closeApiView) return;
   const scope = chat && libraryScope(chat.ctx);
   if (!chat) body.innerHTML = '<p class="sa-empty">先打开一个角色或群聊，主线会保存到你打开的这段聊天。</p>';
   else if (scope && libraryOpen) body.innerHTML = libraryPanel(chat);
   else {
-    const entry = scope ? '<div class="sa-library-top"><button type="button" data-action="library-open">剧本库</button></div>' : '';
-    body.innerHTML = entry + outline(state, scope) + draftForm(state, chat.ctx);
+    body.innerHTML = outline(state, scope) + draftForm(state, chat.ctx);
+  }
+  if (!libraryOpen) {
+    const library = scope ? '<button type="button" data-action="library-open">剧本库</button>' : '';
+    body.insertAdjacentHTML('afterbegin','<div class="sa-library-top">' + library + '<button type="button" data-action="api-settings"' + (job ? ' disabled' : '') + '>API 预设</button></div>');
   }
   [...body.querySelectorAll('.sa-controls')].forEach((element,i) => {element.open = Boolean(open[i]);});
   body.scrollTop = scroll;
   const statusNode = dialog.querySelector('.sa-status');
-  statusNode.textContent = status?.text || (chat ? libraryOpen ? '收藏、查看和使用剧本都不会调用模型。' : '仅手动生成或调整时额外调用模型。' : '');
+  statusNode.textContent = status?.text || (chat ? libraryOpen ? '收藏、查看和使用剧本都不会调用模型。' : state.draft.checkPresetId ? '已选独立核对模型，正文完成后会额外调用。' : '仅手动生成或调整时额外调用模型。' : '');
   statusNode.classList.toggle('sa-error', Boolean(status?.error));
   dialog.querySelector('.sa-actions').innerHTML = !chat ? '' : job
     ? '<button type="button" data-action="cancel">取消本次生成</button>'
@@ -404,6 +474,28 @@ function paintTheme() {
   button.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">' + themeIcon[next] + '</svg>';
 }
 
+function showApiView() {
+  if (job || closeApiView) return;
+  const form = dialog.querySelector('.sa-form');
+  if (form) saveDraft(form);
+  const body = dialog.querySelector('.sa-body');
+  dialog.querySelector('.sa-footer').hidden = true;
+  closeApiView = mountApiSettings(body, context, () => {
+    resetApiView();
+    render();
+    dialog.querySelector('[data-action="api-settings"]')?.focus();
+  });
+  body.scrollTop = 0;
+  body.querySelector('[data-api-saved]').focus();
+}
+
+function resetApiView() {
+  closeApiView?.();
+  closeApiView = null;
+  const footer = dialog?.querySelector('.sa-footer');
+  if (footer) footer.hidden = false;
+}
+
 async function action(key, scriptId) {
   if (key === 'theme') {
     themePreference = dialog.dataset.theme === 'dark' ? 'light' : 'dark';
@@ -412,6 +504,7 @@ async function action(key, scriptId) {
     return;
   }
   if (key === 'close') { dialog.close(); return; }
+  if (key === 'api-settings') { showApiView(); return; }
   if (key === 'eye' || key === 'all') {
     reveal = key === 'all' ? 'all' : reveal === 'none' ? 'stage' : 'none';
     render();
@@ -432,7 +525,7 @@ async function action(key, scriptId) {
   if (key === 'toggle') {
     const state = readState(owner.metadata[metadataKey]);
     save(owner, {...state,enabled:!state.enabled});
-    if (state.enabled) setPrompt();
+    if (state.enabled) { setPrompt(); cancelChapterChecks(); }
     if (!job) {
       const text = state.enabled ? '已关闭。已有大纲仍保存在当前聊天。'
         : state.plan ? '已启用。从下一次正文生成开始生效。'
@@ -522,7 +615,7 @@ function openDialog() {
     });
     dialog.addEventListener('change', event => {
       const form = event.target.form;
-      if (!form || !sameChat(owner)) return;
+      if (!form?.classList.contains('sa-form') || !sameChat(owner)) return;
       try {
         if (event.target.name === 'template') {
           const state = readState(owner.metadata[metadataKey]), draft = draftFromForm(form);
@@ -548,6 +641,7 @@ function openDialog() {
         if (form) saveDraft(form);
       } catch (error) { feedback(error.message, true); }
       reveal = 'none';
+      resetApiView();
       resetLibrary();
       panel.querySelector('.sa-body').replaceChildren();
     });
@@ -563,6 +657,8 @@ function openDialog() {
 
 function chatChanged() {
   clearStoryMemory();
+  cancelChapterChecks();
+  resetApiView();
   cancelJob();
   setPrompt();
   owner = currentChat();
@@ -643,9 +739,26 @@ export function enable() {
     listen('GENERATE_AFTER_DATA', (data, dryRun) => {
       if (!dryRun && context()?.mainApi !== 'openai' && typeof data?.prompt === 'string') captureMemory(data);
     });
-    listen('GENERATION_ENDED', finishStoryRequest);
-    listen('GENERATION_STOPPED', finishStoryRequest);
-    listen('MESSAGE_RECEIVED', refreshChapterIndicator);
+    listen('GENERATION_ENDED', () => {
+      finishStoryRequest();
+      const turn = chapterTurn;
+      if (turn) setTimeout(() => {
+        if (chapterTurn !== turn) return;
+        void checkStoryReply(turn.chat.chat.length - 1);
+        if (chapterTurn === turn) chapterTurn = null;
+      }, 0);
+    });
+    listen('GENERATION_STOPPED', () => {
+      chapterTurn = null;
+      finishStoryRequest();
+    });
+    listen('MESSAGE_RECEIVED', floor => {
+      refreshChapterIndicator();
+      const turn = chapterTurn;
+      if (turn && Number.isInteger(Number(floor))) setTimeout(() => {
+        if (chapterTurn === turn) void checkStoryReply(Number(floor));
+      }, 0);
+    });
     listen('MESSAGE_EDITED', historyChanged);
     listen('MESSAGE_DELETED', historyChanged);
     listen('MESSAGE_SWIPED', historyChanged);
@@ -659,6 +772,8 @@ export function enable() {
 export function disable() {
   enabled = false;
   clearStoryMemory();
+  cancelChapterChecks();
+  resetApiView();
   clearTimeout(timer);
   clearTimeout(mountTimer);
   cancelJob();

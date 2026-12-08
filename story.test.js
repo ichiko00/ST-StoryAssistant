@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {applyPlan, buildRequest, describePlanError, getStoryContext, parsePlan, readState, restorePrevious, stagePrompt} from './story.js';
 import {archiveScript, getLibrary, libraryScope, loadScript, writeLibrary} from './library.js';
-import {chapterMarker, chapterProgress, restartProgress, stripChapterMarkers} from './chapter-progress.js';
+import {chapterMarker, chapterProgress, replyHash, replySource, restartProgress, stripChapterMarkers} from './chapter-progress.js';
+import {chapterCheckMessages, readChapterDecision} from './chapter-check.js';
 import {extractSentMemory, memoryLimit} from './context-memory.js';
 import {dimensions, templates, templateValues} from './templates.js';
 
@@ -308,4 +309,21 @@ test('sent memory takes precedence and no-memory fallback takes only three recen
   assert.equal(actual.summary,'模型已经收到的最新记忆');
   assert.equal(actual.recent.length,2);
   assert.equal(actual.opening,'');
+});
+
+test('custom verification sends a short sanitized window and rewinds with the chosen reply', () => {
+  const reply = {send_date:'round-4',mes:'双方已交换名单。<tts>internal</tts>'};
+  const chat = [{mes:'远处历史'}, {mes:'请核对名单。',is_user:true}, {mes:'双方拿出了各自的名单。'}, reply];
+  const verified = [{stage:0,source:replySource(reply,3),hash:replyHash(reply.mes)}];
+  const state = readState({plan:outline,progressKey:'validkey12',enabled:true,verified,draft:{checkPresetId:'my-api'}});
+  assert.equal(state.draft.checkPresetId,'my-api');
+  assert.doesNotMatch(stagePrompt(state,{inlineCheck:false}),/sa-done/);
+  assert.doesNotMatch(chapterCheckMessages(state,chat,3)[1].content,/远处历史|internal|幕后指使/);
+  assert.equal(readChapterDecision('{"complete":true}'),true);
+  assert.equal(readChapterDecision('{"complete":false}'),false);
+  assert.throws(() => readChapterDecision('{"complete":"true"}'));
+  assert.equal(chapterProgress(state,chat).stage,1);
+  assert.equal(chapterProgress(state,chat.slice(0,-1)).stage,0);
+  assert.equal(chapterProgress(state,[...chat.slice(0,-1),{...reply,mes:'还未交换。'}]).stage,0);
+  assert.equal(chapterProgress(restartProgress(state),chat).stage,0);
 });
