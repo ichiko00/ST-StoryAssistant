@@ -446,10 +446,30 @@ function openDialog() {
     </header>
     <div class="sa-body"></div>
     <footer class="sa-footer"><p class="sa-status" role="status" aria-live="polite"></p><div class="sa-actions"></div></footer>`;
-    dialog.addEventListener('click', event => {
-      if (event.target === dialog) {
-        const rect = dialog.getBoundingClientRect();
-        if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
+    const panel = dialog;
+    let backdropPress = null;
+    function isBackdrop(event) {
+      if (event.target !== panel) return false;
+      const {left, right, top, bottom} = panel.getBoundingClientRect();
+      return event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom;
+    }
+    panel.addEventListener('pointerdown', event => {
+      backdropPress = event.button === 0 && isBackdrop(event)
+        ? {id:event.pointerId, x:event.clientX, y:event.clientY, tapped:false}
+        : null;
+    });
+    panel.addEventListener('pointerup', event => {
+      if (!backdropPress || backdropPress.id !== event.pointerId) return;
+      const distance = Math.hypot(event.clientX - backdropPress.x, event.clientY - backdropPress.y);
+      backdropPress.tapped = isBackdrop(event) && distance <= 8;
+    });
+    panel.addEventListener('pointercancel', () => { backdropPress = null; });
+    panel.addEventListener('click', event => {
+      const dismiss = backdropPress?.tapped && isBackdrop(event);
+      backdropPress = null;
+      if (dismiss) {
+        panel.close();
+        return;
       }
       const control = event.target.closest('[data-action]');
       if (control?.dataset.action) {
@@ -481,10 +501,16 @@ function openDialog() {
         }
       } catch (error) { feedback(error.message,true); }
     });
-    dialog.addEventListener('close', () => {
+    panel.addEventListener('close', () => {
+      if (panel.open || panel !== dialog) return;
+      backdropPress = null;
+      const form = panel.querySelector('.sa-form');
+      try {
+        if (form) saveDraft(form);
+      } catch (error) { feedback(error.message, true); }
       reveal = 'none';
       resetLibrary();
-      dialog.querySelector('.sa-body').replaceChildren();
+      panel.querySelector('.sa-body').replaceChildren();
     });
     document.body.append(dialog);
   }
