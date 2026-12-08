@@ -114,6 +114,20 @@
 .sa-stage-data dt { font-weight: 650; }
 .sa-stage-data dd { min-inline-size: 0; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .sa-form fieldset { margin: 0; padding: 0; border: 0; min-inline-size: 0; display: grid; gap: 11px; }
+#story-assistant-dialog .sa-models {
+  margin-block-end: 14px;
+  padding: 12px;
+  border: 1px solid var(--sa-line);
+  border-radius: 13px;
+  background: var(--sa-card) !important;
+}
+.sa-models-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.sa-models-top h3 { margin: 0; font-size: 16px; }
+.sa-models-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+.sa-models .sa-hint { margin: 0; }
+@media (max-width: 560px) {
+  .sa-models-fields { grid-template-columns: minmax(0,1fr); }
+}
 .sa-field { display: grid; gap: 4px; min-inline-size: 0; font-weight: 650; }
 .sa-field small { font-weight: 400; color: var(--sa-muted); }
 #story-assistant-dialog .sa-field :is(select, textarea, input[type="text"], input[type="password"]) {

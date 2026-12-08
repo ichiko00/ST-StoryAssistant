@@ -2,7 +2,8 @@ import {apiBase, listApiModels, readApiPresets, removeApiPreset, saveApiPreset} 
 
 export function mountApiSettings(container, context, back) {
   container.innerHTML = `<section class="sa-api-settings">
-    <div class="sa-library-top"><h3>API 预设</h3><button type="button" data-api-action="back">返回</button></div>
+    <div class="sa-library-top"><h3>API 预设</h3><button type="button" data-api-action="back">返回模型连接</button></div>
+    <p class="sa-api-note">保存自定义连接后，返回「模型连接」即可分别选择生成剧本和每轮核对用的 API。</p>
     <label class="sa-field">预设<select data-api-saved></select></label>
     <form class="sa-api-form">
       <label class="sa-field">预设名称<input name="name" type="text" maxlength="64" placeholder="例如：大纲模型"></label>

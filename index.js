@@ -276,14 +276,35 @@ function refreshChapterIndicator() {
   }
 }
 
-function draftForm(state, ctx) {
+function draftForm(state, ctx, canArchive) {
   const draft = state.draft, [, , premise] = templateById(draft.template);
   const presets = readApiPresets();
   const connections = [...profiles(ctx), ...presets.map(p => ({id:'api:' + p.id,name:p.name + ' · ' + p.model}))];
   const missing = draft.profileId && !connections.some(p => p.id === draft.profileId);
   const missingCheck = draft.checkPresetId && !presets.some(p => p.id === draft.checkPresetId);
   const fields = [['must','必有桥段',240],['avoid','避雷',240],['ending','结局偏好',120]];
-  return `<form class="sa-form"><fieldset ${job ? 'disabled' : ''}>
+  return `<form class="sa-form">
+    <fieldset class="sa-models" aria-labelledby="sa-model-title" ${job ? 'disabled' : ''}>
+      <div class="sa-models-top">
+        <h3 id="sa-model-title">模型连接</h3>
+        <button type="button" data-action="api-settings">管理 API 预设</button>
+      </div>
+      <div class="sa-models-fields">
+        <label class="sa-field"><span>生成剧本</span>
+          <select name="profileId"><option value="">酒馆主 API（当前连接）</option>
+          ${connections.map(p => `<option value="${escape(p.id)}" ${p.id === draft.profileId ? 'selected' : ''}>${escape(p.name)}</option>`).join('')}
+          ${missing ? `<option selected value="${escape(draft.profileId)}">原连接不可用，请重新选择</option>` : ''}</select>
+        </label>
+        <label class="sa-field"><span>每轮剧本核对</span>
+          <select name="checkPresetId" aria-describedby="sa-check-note"><option value="">酒馆主 API（随正文核对）</option>
+          ${presets.map(p => `<option value="${escape(p.id)}" ${p.id === draft.checkPresetId ? 'selected' : ''}>${escape(p.name + ' · ' + p.model)}</option>`).join('')}
+          ${missingCheck ? `<option selected value="${escape(draft.checkPresetId)}">原预设不可用，请重新选择</option>` : ''}</select>
+        </label>
+      </div>
+      <p class="sa-hint" id="sa-check-note">随正文核对不增加请求。启用主线后，自定义核对每条正文最多额外请求一次。</p>
+    </fieldset>
+    ${outline(state, canArchive)}
+    <fieldset ${job ? 'disabled' : ''}>
     <label class="sa-field"><span>剧情模板</span>
       <select name="template">${templates.map(([id,label]) => `<option value="${id}" ${id === draft.template ? 'selected' : ''}>${label}</option>`).join('')}</select>
     </label>
@@ -319,17 +340,6 @@ function draftForm(state, ctx) {
       <summary>必有、避雷与结局</summary>
       <div class="sa-extra">${fields.map(([id,label,max]) => `<label class="sa-field"><span>${label}</span><input type="text" name="${id}" maxlength="${max}" value="${escape(draft[id])}"></label>`).join('')}</div>
     </details>
-    <label class="sa-field"><span>大纲模型连接</span>
-      <select name="profileId"><option value="">酒馆当前文字连接</option>
-      ${connections.map(p => `<option value="${escape(p.id)}" ${p.id === draft.profileId ? 'selected' : ''}>${escape(p.name)}</option>`).join('')}
-      ${missing ? `<option selected value="${escape(draft.profileId)}">原连接不可用，请重新选择</option>` : ''}</select>
-    </label>
-    <label class="sa-field"><span>每轮剧本核对</span>
-      <select name="checkPresetId"><option value="">正文内判断（无额外请求）</option>
-      ${presets.map(p => `<option value="${escape(p.id)}" ${p.id === draft.checkPresetId ? 'selected' : ''}>${escape(p.name + ' · ' + p.model)}</option>`).join('')}
-      ${missingCheck ? `<option selected value="${escape(draft.checkPresetId)}">原预设不可用，请重新选择</option>` : ''}</select>
-    </label>
-    <p class="sa-hint">选自定义 API 后，主线启用期间，每次正文生成完成会额外核对一次。</p>
     <label class="sa-field"><span>大纲输出上限 <small>Token，含思考</small></span>
       <select name="outputLimit">${outputLimits.map(limit => `<option value="${limit}" ${limit === draft.outputLimit ? 'selected' : ''}>${limit}${limit === defaultOutputLimit ? '（默认）' : ''}</option>`).join('')}</select>
     </label>
@@ -433,19 +443,19 @@ function render() {
   toggle.textContent = !chat ? '未打开聊天' : !state.enabled ? '已关闭' : state.plan ? '已启用' : '已启用 · 待生成';
   if (closeApiView) return;
   const scope = chat && libraryScope(chat.ctx);
-  if (!chat) body.innerHTML = '<p class="sa-empty">先打开一个角色或群聊，主线会保存到你打开的这段聊天。</p>';
-  else if (scope && libraryOpen) body.innerHTML = libraryPanel(chat);
-  else {
-    body.innerHTML = outline(state, scope) + draftForm(state, chat.ctx);
-  }
-  if (!libraryOpen) {
-    const library = scope ? '<button type="button" data-action="library-open">剧本库</button>' : '';
-    body.insertAdjacentHTML('afterbegin','<div class="sa-library-top">' + library + '<button type="button" data-action="api-settings"' + (job ? ' disabled' : '') + '>API 预设</button></div>');
+  if (!chat) {
+    body.innerHTML = '<div class="sa-library-top"><button type="button" data-action="api-settings">管理 API 预设</button></div>'
+      + '<p class="sa-empty">打开一段聊天后，就能选择生成剧本和每轮核对的模型。</p>';
+  } else if (scope && libraryOpen) {
+    body.innerHTML = libraryPanel(chat);
+  } else {
+    const library = scope ? '<div class="sa-library-top"><button type="button" data-action="library-open">剧本库</button></div>' : '';
+    body.innerHTML = library + draftForm(state, chat.ctx, scope);
   }
   [...body.querySelectorAll('.sa-controls')].forEach((element,i) => {element.open = Boolean(open[i]);});
   body.scrollTop = scroll;
   const statusNode = dialog.querySelector('.sa-status');
-  statusNode.textContent = status?.text || (chat ? libraryOpen ? '收藏、查看和使用剧本都不会调用模型。' : state.draft.checkPresetId ? '已选独立核对模型，正文完成后会额外调用。' : '仅手动生成或调整时额外调用模型。' : '');
+  statusNode.textContent = status?.text || (chat && libraryOpen ? '收藏、查看和使用剧本都不会调用模型。' : '');
   statusNode.classList.toggle('sa-error', Boolean(status?.error));
   dialog.querySelector('.sa-actions').innerHTML = !chat ? '' : job
     ? '<button type="button" data-action="cancel">取消本次生成</button>'
