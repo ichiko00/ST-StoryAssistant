@@ -118,6 +118,9 @@
 .sa-dialog summary { cursor: pointer; min-height: 36px; padding-block: 6px; }
 .sa-controls > summary { font-weight: 650; }
 .sa-scene-hint { margin: 0 0 9px; }
+.sa-scene-group + .sa-scene-group { margin-top: 8px; }
+.sa-scene-group-title { margin-bottom: 5px; color: var(--sa-muted); font-size: 12px; font-weight: 650; }
+.sa-adult-hint { margin: 0 0 8px; }
 .sa-scenes { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 8px; }
 .sa-scene { position: relative; }
 .sa-scene input { position: absolute; inline-size: 1px; block-size: 1px; opacity: 0; }

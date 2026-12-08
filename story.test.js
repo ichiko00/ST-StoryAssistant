@@ -40,6 +40,18 @@ test('scene preferences are optional, validated and included in the planning req
   assert.match(request.system,/上一场戏的结果成为下一场的原因/);
 });
 
+test('obsolete scenes are discarded and selected adult scenes follow the current NSFW setting', () => {
+  const choices = ['split-loyalty','duel','kiss','oral','aftercare'];
+  const off = readState({draft:{scenes:choices}}).draft;
+  assert.deepEqual(off.scenes,['kiss','oral','aftercare']);
+  const disabled = buildRequest({recent:[]},off);
+  assert.deepEqual(JSON.parse(disabled.input).settings.scenes.map(scene => scene.name),['主动接吻']);
+  assert.doesNotMatch(disabled.system,/直接把所选性行为/);
+  const enabled = buildRequest({recent:[]},{...off,values:{...off.values,nsfw:3}});
+  assert.deepEqual(JSON.parse(enabled.input).settings.scenes.map(scene => scene.name),['主动接吻','口交','性爱后的亲密']);
+  assert.match(enabled.system,/直接把所选性行为安排为可展开的戏/);
+});
+
 test('the first plan starts off and the short prompt omits spoilers and other stages', () => {
   const state = applyPlan(readState(), parsePlan(JSON.stringify(outline)));
   assert.equal(stagePrompt(state), '');

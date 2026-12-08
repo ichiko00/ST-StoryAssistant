@@ -110,8 +110,10 @@ export function getStoryContext(ctx) {
 export function buildRequest(context, draft, route = null) {
   const [, template, premise] = templateById(draft.template);
   const count = route ? String(route.plan.stages.length - route.stage) : '3 或 4';
-  const scenes = sceneIdeas.filter(([id]) => draft.scenes?.includes(id))
-    .map(([, name, direction]) => ({name, direction}));
+  const nsfw = draft.values.nsfw > 1;
+  const selected = sceneIdeas.filter(([id, , , kind]) => draft.scenes?.includes(id) && (kind !== 'adult' || nsfw));
+  const scenes = selected.map(([, name, direction]) => ({name, direction}));
+  const adultScenes = selected.some(([, , , kind]) => kind === 'adult');
   const settings = {
     template, premise, ...(scenes.length ? {scenes} : {}), dimensions: Object.fromEntries(dimensions.map(([key, label]) => [label,draft.values[key]])),
     requirements:draft.request, mustInclude:draft.must, avoid:draft.avoid, endingPreference:draft.ending,
@@ -128,6 +130,7 @@ export function buildRequest(context, draft, route = null) {
     '每个阶段至少有一个能直接开演的主场戏。机会字段写清楚谁带着什么目的做了哪件事，以及它改变了什么或逼出了哪种选择。避免只写“加深关系”“意外发生”“出现危机”。让上一场戏的结果成为下一场的原因。',
     '戏份要有分工。配角入局时应有自己的目的和动作；关键转折来自角色的决策、前文细节或有代价的兑现。低冲突时可以用一次小小的破例、照顾或承诺兑现，高潮不必都是争吵和反转。',
     '把玩家的决定和感受留给玩家。备选走向要能接住拒绝或改道，并带来另一种具体后果。选填的桥段用作素材，挑能融入这条因果链的桥段；明确写在必有桥段里的要求优先。',
+    ...(adultScenes ? ['用户已经明确选择了 NSFW 桥段。在占比、当前情境和避雷允许时，直接把所选性行为安排为可展开的戏，写清何时发生、角色如何主动发起或回应、这一幕会怎样改变关系。可以直接使用桥段名称，避免全部弱化成接吻、拥抱或一句带过。'] : []),
     ...(draft.template === 'adult' ? ['纯 NSFW 模板以成年角色之间自愿的成人亲密情节作为推进主线的主要事件。优先匹配用户当前设置的 NSFW 占比及避雷。当占比调低时主动减少，设为 1 时不安排。'] : []),
     route ? '这是调整主线。保持已有设定、完成的阶段和主线方向，只从当前阶段起调整剩余安排。' : '从当前处境续接。不回顾剧情代替新主线。',
     '在 stages 中写 ' + count + ' 个阶段。格式：{"title":"简短标题","arc":"总体走向","stages":[{"title":"阶段标题","goal":"阶段目标","opportunity":"不揭底的具体主场戏：发起人、动作、眼前影响","alternative":"玩家选择别路时可以承接的无剧透方向","doneWhen":"自然达成目标的信号","spoiler":"仅用户查看完整大纲时可见的秘密，没有填空串","revealWhen":"这个秘密可公开的条件，没有填空串"}]}。',

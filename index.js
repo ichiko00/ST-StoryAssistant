@@ -172,9 +172,13 @@ function draftForm(state, ctx) {
     <details class="sa-controls">
       <summary>想看的桥段</summary>
       <p class="sa-hint sa-scene-hint">选填，可多选。模型会把合适的桥段写进当前剧情。</p>
-      <div class="sa-scenes" role="group" aria-label="想看的桥段">
-        ${sceneIdeas.map(([id,label]) => `<label class="sa-scene"><input type="checkbox" name="scenes" value="${id}" ${draft.scenes.includes(id) ? 'checked' : ''}><span>${label}</span></label>`).join('')}
-      </div>
+      ${[['story','剧情'],['romance','亲密互动'],['adult','NSFW']].map(([kind,name]) => `
+        <div class="sa-scene-group" role="group" aria-label="${name}">
+          <div class="sa-scene-group-title">${name}</div>
+          ${kind === 'adult' ? '<p class="sa-hint sa-adult-hint">占比关闭时勾选下列桥段，会把 NSFW 占比调到 3。你可以在「细调剧情」里继续调整。</p>' : ''}
+          <div class="sa-scenes">${sceneIdeas.filter(([, , , group = 'story']) => group === kind).map(([id,label]) => `
+            <label class="sa-scene"><input type="checkbox" name="scenes" value="${id}" ${kind === 'adult' ? 'data-adult-scene' : ''} ${draft.scenes.includes(id) ? 'checked' : ''}><span>${label}</span></label>`).join('')}</div>
+        </div>`).join('')}
     </details>
     <details class="sa-controls">
       <summary>细调剧情</summary>
@@ -439,6 +443,12 @@ function openDialog() {
           render();
           dialog.querySelector('[name="template"]')?.focus();
         } else {
+          const nsfw = form.elements.nsfw;
+          if (event.target.hasAttribute('data-adult-scene') && event.target.checked && Number(nsfw.value) === 1) {
+            nsfw.value = '3';
+            nsfw.closest('label').querySelector('output').value = '3';
+            feedback('NSFW 占比已调到 3，可在「细调剧情」调整。');
+          }
           saveDraft(form);
         }
       } catch (error) { feedback(error.message,true); }
