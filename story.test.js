@@ -37,8 +37,8 @@ test('scene preferences are optional, validated and included in the planning req
   assert.deepEqual(draft.scenes,['take-sides','reversal']);
   const request = buildRequest({recent:[]},draft);
   assert.deepEqual(JSON.parse(request.input).settings.scenes.map(scene => scene.name),['当众站队','反将一军']);
-  assert.match(request.system,/每个阶段至少有一个能直接开演的主场戏/);
-  assert.match(request.system,/上一场戏的结果成为下一场的原因/);
+  assert.match(request.system,/每章至少有一个能直接开演的主场戏/);
+  assert.match(request.system,/上一章的结果成为下一章的原因/);
 });
 
 test('obsolete scenes are discarded and selected adult scenes follow the current NSFW setting', () => {
@@ -76,7 +76,7 @@ test('enable preference can be saved before any plan and applies after generatio
 test('revision only sends a short outline and keeps completed stages and their numbering', () => {
   const initial = {...applyPlan(readState(),parsePlan(JSON.stringify(outline))),stage:1,enabled:true};
   const payload = buildRequest({recent:[]},initial.draft,initial);
-  assert.match(payload.system,/写 2 个阶段/);
+  assert.match(payload.system,/写 2 个章节/);
   assert.equal(JSON.parse(payload.input).settings.dimensions['NSFW 占比'],1);
   const custom = {...initial.draft,values:{...initial.draft.values,nsfw:8}};
   assert.equal(JSON.parse(buildRequest({recent:[]},custom).input).settings.dimensions['NSFW 占比'],8);
@@ -99,6 +99,40 @@ test('outlining output cap upgrades existing chats and gives useful guidance whe
   const wrapped = new Error('API request failed',{cause:provider});
   assert.match(describePlanError(wrapped,8192),/思考也计入上限.*更低的大纲连接/);
   assert.equal(describePlanError(Error('连接失败'),4096),'连接失败');
+});
+
+test('new stories map the chosen timeline to chapter count and require each chapter to have a period', () => {
+  const expected = new Map([['week',6],['month',7],['half-year',8],['year',9],['three-years',10]]);
+  assert.equal(readState().draft.timeline,'month');
+  for (const [timeline,count] of expected) {
+    const state = readState({draft:{timeline}});
+    const payload = buildRequest({recent:[]},state.draft);
+    assert.equal(payload.timeline,timeline);
+    assert.equal(payload.expectedChapters,count);
+    assert.match(payload.system,new RegExp('写 '+count+' 个章节'));
+    const longOutline = {...outline,stages:Array.from({length:count},(_,i)=>({...stage(i+1),period:'时间段 '+(i+1)}))};
+    const parsed = parsePlan(JSON.stringify(longOutline),count,timeline);
+    assert.equal(readState({plan:parsed}).plan.stages.length,count);
+    assert.equal(parsed.timeline,timeline);
+    assert.throws(() => parsePlan(JSON.stringify(outline),count,timeline),/缺少章节/);
+    assert.throws(() => parsePlan(JSON.stringify({...longOutline,stages:longOutline.stages.map(chapter=>({...chapter,period:''}))}),count,timeline),/时间段/);
+  }
+});
+
+test('revisions keep the original span and normal turns defer the finale', () => {
+  const state = readState({enabled:true,stage:2,draft:{timeline:'week'},plan:{
+    ...outline,timeline:'year',stages:Array.from({length:9},(_,i)=>({...stage(i+1),period:'第 '+(i+1)+' 月'})),
+  }});
+  const payload = buildRequest({recent:[]},state.draft,state);
+  assert.equal(payload.timeline,'year');
+  assert.equal(payload.expectedChapters,7);
+  assert.match(payload.system,/从原主线开端计算/);
+  assert.deepEqual(JSON.parse(payload.input).revision.completed.map(chapter=>chapter.period),['第 1 月','第 2 月']);
+  assert.match(stagePrompt(state),/本章时间参考：第 3 月/);
+  assert.doesNotMatch(stagePrompt(state),/第 4 月/);
+  assert.match(stagePrompt(state),/本章分多轮展开.*不擅自跳时间/);
+  assert.match(stagePrompt(state),/最后一章收束/);
+  assert.doesNotMatch(stagePrompt({...state,stage:8}),/最后一章收束/);
 });
 
 test('invalid or truncated generations are rejected without constructing state', () => {

@@ -1,5 +1,5 @@
 import {dimensions, sceneIdeas, templates, templateById, templateValues} from './templates.js';
-import {applyPlan, buildRequest, defaultOutputLimit, describePlanError, getStoryContext, metadataKey, outputLimits, parsePlan, promptKey, readState, restorePrevious, stagePrompt, storyTypes} from './story.js';
+import {applyPlan, buildRequest, defaultOutputLimit, describePlanError, getStoryContext, metadataKey, outputLimits, parsePlan, promptKey, readState, restorePrevious, stagePrompt, storyTypes, timelineLabel, timelines} from './story.js';
 
 import {archiveScript, getLibrary, libraryScope, loadScript, writeLibrary} from './library.js';
 import {extractSentMemory} from './context-memory.js';
@@ -101,21 +101,20 @@ async function generate(revise) {
   const sentMemory = sameChat(memorySnapshot?.owner, target) ? memorySnapshot.summary : '';
   const story = getStoryContext(target.ctx, sentMemory);
   const payload = buildRequest(story, state.draft, revise ? state : null);
-  const expected = revise ? state.plan.stages.length - state.stage : null;
   const task = {controller:new AbortController(), target};
   job = task;
   const contextNote = story.recent.length ? '近期正文 ' + story.recent.length + ' 条' : story.opening ? '开场白' : '角色设定';
   const inputLength = payload.system.length + payload.input.length;
-  status = {text:(revise ? '正在调整剩余阶段' : '正在生成隐藏大纲') + '… 已读取：' + contextNote + (story.summary ? (sentMemory ? '、正文已发送的记忆' : '、本聊天保存的摘要') : '') + '。请求约 ' + inputLength + ' 字符。'};
+  status = {text:(revise ? '正在调整后续章节' : '正在生成隐藏大纲') + '… 已读取：' + contextNote + (story.summary ? (sentMemory ? '、正文已发送的记忆' : '、本聊天保存的摘要') : '') + '。请求约 ' + inputLength + ' 字符。'};
   render();
   try {
     const answer = await requestPlan(target.ctx, state.draft, payload, task.controller.signal);
     if (job !== task || !sameChat(target)) return;
     const latest = readState(target.metadata[metadataKey]);
-    const updated = applyPlan(latest, parsePlan(answer, expected), revise);
+    const updated = applyPlan(latest, parsePlan(answer, payload.expectedChapters, payload.timeline), revise);
     save(target, updated);
     reveal = 'none';
-    status = {text:revise ? '剩余阶段已调整。可以恢复上一版。' : updated.enabled ? '新主线已保存，将用于下一次正文生成。' : '大纲已保存。启用主线后，会在你下一次生成正文时生效。'};
+    status = {text:revise ? '后续章节已调整。可以恢复上一版。' : updated.enabled ? '新主线已保存，将用于下一次正文生成。' : '大纲已保存。启用主线后，会在你下一次生成正文时生效。'};
   } catch (error) {
     if (job === task && sameChat(target) && !task.controller.signal.aborted) {
       status = {text:describePlanError(error, state.draft.outputLimit),error:true};
@@ -140,6 +139,7 @@ function draftFromForm(form) {
     values:Object.fromEntries(dimensions.map(([key]) => [key, Number(form.elements[key].value)])),
     scenes:[...form.querySelectorAll('input[name="scenes"]:checked')].map(input => input.value),
     outputLimit:Number(form.elements.outputLimit.value),
+    timeline:form.elements.timeline.value,
     ...Object.fromEntries(['request','must','avoid','ending','profileId'].map(key => [key, form.elements[key].value])),
   };
 }
@@ -153,13 +153,13 @@ function saveDraft(form) {
 function planPreview(plan, stage, mode) {
   if (mode === 'none') return '<div class="sa-redacted" aria-hidden="true"><i></i><i></i><i></i></div>';
   const detail = item => '<dl class="sa-stage-data">' + [
-    ['目标',item.goal],['可用推进',item.opportunity],['备选走向',item.alternative],['完成条件',item.doneWhen],
+    ['剧情时间',item.period],['目标',item.goal],['可用推进',item.opportunity],['备选走向',item.alternative],['完成条件',item.doneWhen],
     ['隐藏信息',mode === 'all' ? item.spoiler : ''],['可揭晓时机',mode === 'all' ? item.revealWhen : ''],
   ].filter(([, value]) => value).map(([label,value]) => '<dt>' + label + '</dt><dd>' + escape(value) + '</dd>').join('') + '</dl>';
   return mode === 'all'
     ? '<h3>' + escape(plan.title) + '</h3><p>' + escape(plan.arc) + '</p>' + plan.stages.map((item,i) =>
-      '<details ' + (i === stage ? 'open' : '') + '><summary>阶段 ' + (i + 1) + ' · ' + escape(item.title) + '</summary>' + detail(item) + '</details>').join('')
-    : '<h3>当前阶段提示</h3>' + detail(plan.stages[stage]);
+      '<details ' + (i === stage ? 'open' : '') + '><summary>第 ' + (i + 1) + ' 章 · ' + escape(item.title) + '</summary>' + detail(item) + '</details>').join('')
+    : '<h3>当前章节提示</h3>' + detail(plan.stages[stage]);
 }
 
 function outline(state, canArchive) {
@@ -168,15 +168,15 @@ function outline(state, canArchive) {
   const expanded = reveal !== 'none';
   return `<section class="sa-plan" aria-label="当前主线">
     <div class="sa-plan-top">
-      <div><div class="sa-caption">当前主线</div><strong>阶段 ${stage + 1} / ${plan.stages.length}</strong></div>
-      <button type="button" class="sa-icon-label" data-action="eye" aria-expanded="${expanded}">${eye}${expanded ? '收起剧透' : '查看当前阶段'}</button>
+      <div><div class="sa-caption">当前主线${plan.timeline ? ' · ' + timelineLabel(plan.timeline) : ''}</div><strong>第 ${stage + 1} / ${plan.stages.length} 章</strong></div>
+      <button type="button" class="sa-icon-label" data-action="eye" aria-expanded="${expanded}">${eye}${expanded ? '收起剧透' : '查看当前章节'}</button>
     </div>
     <div class="sa-plan-copy">${planPreview(plan, stage, reveal)}</div>
     <div class="sa-row">
       ${reveal === 'stage' ? '<button type="button" data-action="all">查看完整大纲 · 含剧透</button>' : ''}
       ${canArchive ? '<button type="button" data-action="archive"' + (job ? ' disabled' : '') + '>收藏剧本</button>' : ''}
-      <button type="button" data-action="prev" ${!stage || job ? 'disabled' : ''}>上一阶段</button>
-      <button type="button" data-action="next" ${job ? 'disabled' : ''}>${stage + 1 === plan.stages.length ? '结束主线' : '下一阶段'}</button>
+      <button type="button" data-action="prev" ${!stage || job ? 'disabled' : ''}>上一章</button>
+      <button type="button" data-action="next" ${job ? 'disabled' : ''}>${stage + 1 === plan.stages.length ? '结束主线' : '下一章'}</button>
     </div>
   </section>`;
 }
@@ -191,6 +191,19 @@ function draftForm(state, ctx) {
     </label>
     <p class="sa-hint">${premise}</p>
     <details class="sa-controls">
+      <summary>细调剧情</summary>
+      <label class="sa-field sa-timeline"><span>剧本时间跨度</span>
+        <select name="timeline">${timelines.map(([id,label,count]) => `<option value="${id}" ${id === draft.timeline ? 'selected' : ''}>${label} · ${count} 章</option>`).join('')}</select>
+      </label>
+      <p class="sa-hint">按剧情内的时间规划，用于生成新的主线。</p>
+      <div class="sa-sliders">${dimensions.map(([id,label,min,max]) => `<label class="sa-slider">
+        <span>${label}<output for="sa-${id}">${draft.values[id]}</output></span>
+        <input type="range" id="sa-${id}" name="${id}" min="1" max="10" step="1" value="${draft.values[id]}">
+        <small><span>${min}</span><span>${max}</span></small>
+      </label>`).join('')}</div>
+      <button type="button" data-action="reset">恢复当前模板的滑块</button>
+    </details>
+    <details class="sa-controls">
       <summary>想看的桥段</summary>
       <p class="sa-hint sa-scene-hint">选填，可多选。模型会把合适的桥段写进当前剧情。</p>
       ${[['story','剧情'],['romance','亲密互动'],['adult','NSFW']].map(([kind,name]) => `
@@ -200,15 +213,6 @@ function draftForm(state, ctx) {
           <div class="sa-scenes">${sceneIdeas.filter(([, , , group = 'story']) => group === kind).map(([id,label]) => `
             <label class="sa-scene"><input type="checkbox" name="scenes" value="${id}" ${kind === 'adult' ? 'data-adult-scene' : ''} ${draft.scenes.includes(id) ? 'checked' : ''}><span>${label}</span></label>`).join('')}</div>
         </div>`).join('')}
-    </details>
-    <details class="sa-controls">
-      <summary>细调剧情</summary>
-      <div class="sa-sliders">${dimensions.map(([id,label,min,max]) => `<label class="sa-slider">
-        <span>${label}<output for="sa-${id}">${draft.values[id]}</output></span>
-        <input type="range" id="sa-${id}" name="${id}" min="1" max="10" step="1" value="${draft.values[id]}">
-        <small><span>${min}</span><span>${max}</span></small>
-      </label>`).join('')}</div>
-      <button type="button" data-action="reset">恢复当前模板的滑块</button>
     </details>
     <label class="sa-field"><span>剧情要求 <small>选填</small></span>
       <textarea name="request" rows="3" maxlength="900" placeholder="例如：保留职场线，让他先心动，结局留白。">${escape(draft.request)}</textarea>
@@ -236,7 +240,7 @@ function libraryPanel(chat) {
   if (!item) return `<section class="sa-library">
     <div class="sa-library-top"><div><h3>剧本库</h3><p>${scope}收藏的剧本 · ${entries.length} 份</p></div>${back}</div>
     ${entries.length ? '<div class="sa-library-list">' + entries.map(entry => `
-      <button type="button" data-action="library-select" data-script="${escape(entry.id)}"><strong>${escape(entry.name)}</strong><small>保存进度：阶段 ${(Number(entry.stage) || 0) + 1} / ${entry.plan.stages.length}</small></button>`).join('') + '</div>'
+      <button type="button" data-action="library-select" data-script="${escape(entry.id)}"><strong>${escape(entry.name)}</strong><small>保存进度：第 ${(Number(entry.stage) || 0) + 1} / ${entry.plan.stages.length} 章</small></button>`).join('') + '</div>'
       : '<p class="sa-empty">还没有收藏。返回主线后，点「收藏剧本」就能跨聊天使用。</p>'}
   </section>`;
   const saved = readState(item);
@@ -247,7 +251,7 @@ function libraryPanel(chat) {
       <button type="button" data-action="library-rename">保存名称</button>
     </div>
     <div class="sa-plan">
-      <div class="sa-plan-top"><strong>保存进度：阶段 ${saved.stage + 1} / ${saved.plan?.stages.length || 0}</strong>
+      <div class="sa-plan-top"><strong>保存进度：第 ${saved.stage + 1} / ${saved.plan?.stages.length || 0} 章</strong>
         <button type="button" class="sa-icon-label" data-action="library-eye" aria-expanded="${libraryReveal}">${eye}${libraryReveal ? '隐藏大纲' : '查看大纲 · 含剧透'}</button>
       </div>
       <div class="sa-plan-copy">${saved.plan ? planPreview(saved.plan, saved.stage, libraryReveal ? 'all' : 'none') : ''}</div>
@@ -422,7 +426,7 @@ async function action(key, scriptId) {
       status = {text:'主线已结束。大纲仍可查看。'};
     } else if (next >= 0) {
       save(owner, {...state,stage:next});
-      status = {text:'已切换阶段，下次生成正文时生效。'};
+      status = {text:'已切换章节，下次生成正文时生效。'};
     }
   }
   render();

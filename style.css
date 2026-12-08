@@ -136,6 +136,7 @@
 }
 .sa-scene input:checked + span { background: var(--sa-accent); border-color: var(--sa-accent); color: var(--sa-on-accent); }
 .sa-scene input:focus-visible + span { outline: 2px solid var(--sa-accent); outline-offset: 2px; }
+.sa-timeline { margin: 5px 0 12px; }
 .sa-sliders { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 20px; margin-block: 8px 13px; }
 .sa-slider { min-inline-size: 0; }
 .sa-slider > span, .sa-slider small { display: flex; justify-content: space-between; align-items: center; gap: 4px; }
