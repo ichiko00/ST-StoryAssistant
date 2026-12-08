@@ -10,8 +10,12 @@
   --sa-line: #e4d4de;
   --sa-accent: #743e64;
   --sa-on-accent: #fff9fc;
-  --sa-tint: #fbf0f4;
-  --sa-veil: #39233562;
+  --sa-tint: #faedf3;
+  --sa-veil: #e0d5de;
+  --sa-control-line: #94738a;
+  --sa-track: #94738a;
+  --sa-disabled-surface: #f5edf2;
+  --sa-disabled-ink: #725d70;
   --sa-error: #a33342;
   color-scheme: light;
   box-sizing: border-box;
@@ -23,6 +27,7 @@
   border-radius: 21px;
   color: var(--sa-ink);
   background: var(--sa-paper);
+  scrollbar-color: var(--sa-control-line) var(--sa-paper);
   box-shadow: 0 22px 85px #23152459;
   text-shadow: none;
   overflow: hidden;
@@ -30,7 +35,13 @@
   line-height: 1.48;
 }
 .sa-dialog[open] { display: flex; flex-direction: column; }
-.sa-dialog::backdrop { background: var(--sa-veil); }
+/* Host themes can mark native form colors important. Keep the entire modal on its own palette. */
+#story-assistant-dialog,
+#story-assistant-dialog :is(.sa-header, .sa-body, .sa-footer) {
+  background: var(--sa-paper) !important;
+  color: var(--sa-ink) !important;
+}
+#story-assistant-dialog::backdrop { background: var(--sa-veil); }
 .sa-dialog * { box-sizing: border-box; }
 .sa-header, .sa-footer { padding: 15px 23px; flex: 0 0 auto; }
 .sa-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--sa-line); }
@@ -49,30 +60,46 @@
   margin: 0;
   min-height: 40px;
   padding: 6px 12px;
-  border: 1px solid var(--sa-line);
   border-radius: 9px;
-  background: var(--sa-paper);
-  color: var(--sa-ink);
   font: inherit;
   font-size: 13px;
   white-space: nowrap;
   cursor: pointer;
 }
-.sa-dialog button:hover:not(:disabled) { border-color: var(--sa-accent); }
+#story-assistant-dialog button {
+  border: 1px solid var(--sa-button-line, var(--sa-control-line)) !important;
+  background: var(--sa-button-bg, var(--sa-field)) !important;
+  color: var(--sa-button-ink, var(--sa-ink)) !important;
+  -webkit-text-fill-color: currentColor !important;
+  box-shadow: none !important;
+  text-shadow: none;
+}
+.sa-dialog button:hover:not(:disabled) { --sa-button-line: var(--sa-accent); }
 .sa-dialog button:focus-visible, .sa-dialog :is(input,textarea,select,summary):focus-visible { outline: 2px solid var(--sa-accent); outline-offset: 2px; }
-.sa-dialog button:disabled { opacity: .55; cursor: default; }
-.sa-dialog button.sa-primary, .sa-dialog button[aria-checked="true"] { color: var(--sa-on-accent); background: var(--sa-accent); border-color: var(--sa-accent); }
+#story-assistant-dialog button:disabled {
+  --sa-button-bg: var(--sa-disabled-surface);
+  --sa-button-ink: var(--sa-disabled-ink);
+  --sa-button-line: var(--sa-line);
+  opacity: 1;
+  cursor: default;
+}
+.sa-dialog button.sa-primary, .sa-dialog button[aria-checked="true"] {
+  --sa-button-bg: var(--sa-accent);
+  --sa-button-ink: var(--sa-on-accent);
+  --sa-button-line: var(--sa-accent);
+}
 .sa-dialog [data-action="theme"] {
   display: inline-grid;
   place-items: center;
   min-width: 40px;
   padding: 0;
-  color: var(--sa-accent);
-  background: var(--sa-tint);
+  --sa-button-ink: var(--sa-accent);
+  --sa-button-bg: var(--sa-tint);
 }
 .sa-dialog [data-action="close"] { min-width: 40px; font-size: 21px; padding: 2px 8px; }
 .sa-dialog button.sa-icon-label { display: inline-flex; align-items: center; gap: 6px; }
-.sa-empty, .sa-plan { padding: 15px; margin: 0 0 17px; background: var(--sa-card); border: 1px solid var(--sa-line); border-radius: 13px; }
+.sa-empty, .sa-plan { padding: 15px; margin: 0 0 17px; border: 1px solid var(--sa-line); border-radius: 13px; }
+#story-assistant-dialog :is(.sa-empty, .sa-plan) { background: var(--sa-card) !important; }
 .sa-empty, .sa-hint, .sa-caption { color: var(--sa-muted); }
 .sa-plan-top { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
 .sa-caption { font-size: 12px; }
@@ -89,30 +116,44 @@
 .sa-form fieldset { margin: 0; padding: 0; border: 0; min-inline-size: 0; display: grid; gap: 11px; }
 .sa-field { display: grid; gap: 4px; min-inline-size: 0; font-weight: 650; }
 .sa-field small { font-weight: 400; color: var(--sa-muted); }
-.sa-dialog .sa-field :is(select,textarea,input[type="text"]) {
+#story-assistant-dialog .sa-field :is(select, textarea, input[type="text"]) {
   width: 100%;
   min-height: 40px;
   margin: 0;
   padding: 8px 10px;
-  background: var(--sa-field);
-  color: var(--sa-ink);
-  border: 1px solid var(--sa-line);
-  border-radius: 8px;
-  font: inherit;
-  font-weight: 400;
-}
-/* TT applies its own background to native controls even inside extension dialogs. */
-#story-assistant-dialog[data-theme="light"] .sa-field :is(select, textarea, input[type="text"]) {
   background: var(--sa-field) !important;
   color: var(--sa-ink) !important;
-  border: 1px solid var(--sa-line) !important;
+  -webkit-text-fill-color: var(--sa-ink) !important;
+  border: 1px solid var(--sa-control-line) !important;
+  border-radius: 8px;
+  box-shadow: none !important;
+  text-shadow: none;
+  font: inherit;
+  font-weight: 400;
+  opacity: 1;
 }
-#story-assistant-dialog[data-theme="light"] select option {
-  background-color: var(--sa-field);
-  color: var(--sa-ink);
+#story-assistant-dialog .sa-field select {
+  -webkit-appearance: none !important;
+  appearance: none !important;
+  padding-inline-end: 35px;
+  background: linear-gradient(45deg, transparent 50%, var(--sa-muted) 50%) right 17px center / 5px 5px no-repeat,
+    linear-gradient(135deg, var(--sa-muted) 50%, transparent 50%) right 12px center / 5px 5px no-repeat,
+    var(--sa-field) !important;
+}
+#story-assistant-dialog .sa-field :is(select, textarea, input[type="text"]):disabled {
+  --sa-field: var(--sa-disabled-surface);
+  --sa-ink: var(--sa-disabled-ink);
+}
+#story-assistant-dialog select option {
+  background: var(--sa-field) !important;
+  color: var(--sa-ink) !important;
 }
 .sa-dialog .sa-field textarea { resize: vertical; }
-.sa-dialog .sa-field :is(input,textarea)::placeholder { color: var(--sa-muted); opacity: .84; }
+#story-assistant-dialog .sa-field :is(input,textarea)::placeholder {
+  color: var(--sa-muted) !important;
+  -webkit-text-fill-color: var(--sa-muted) !important;
+  opacity: 1;
+}
 .sa-hint { margin: -6px 0 0; font-size: 13px; }
 .sa-controls { border-block-start: 1px solid var(--sa-line); padding-block-start: 2px; }
 .sa-dialog summary { cursor: pointer; min-height: 36px; padding-block: 6px; }
@@ -123,7 +164,7 @@
 .sa-adult-hint { margin: 0 0 8px; }
 .sa-scenes { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 8px; }
 .sa-scene { position: relative; }
-.sa-scene input { position: absolute; inline-size: 1px; block-size: 1px; opacity: 0; }
+#story-assistant-dialog .sa-scene input { position: absolute; inline-size: 1px; block-size: 1px; opacity: 0 !important; }
 .sa-scene span {
   display: inline-grid;
   place-items: center;
@@ -132,6 +173,7 @@
   border: 1px solid var(--sa-line);
   border-radius: 8px;
   background: var(--sa-field);
+  color: var(--sa-ink);
   cursor: pointer;
 }
 .sa-scene input:checked + span { background: var(--sa-accent); border-color: var(--sa-accent); color: var(--sa-on-accent); }
@@ -141,7 +183,53 @@
 .sa-slider { min-inline-size: 0; }
 .sa-slider > span, .sa-slider small { display: flex; justify-content: space-between; align-items: center; gap: 4px; }
 .sa-slider output { color: var(--sa-accent); font-weight: 700; }
-.sa-slider input { width: 100%; height: 28px; margin: 0; accent-color: var(--sa-accent); cursor: pointer; }
+#story-assistant-dialog .sa-slider input[type="range"] {
+  -webkit-appearance: none !important;
+  appearance: none !important;
+  width: 100%;
+  height: 28px;
+  margin: 0;
+  padding: 0 7px;
+  background: var(--sa-field) !important;
+  border: 1px solid var(--sa-control-line) !important;
+  border-radius: 8px;
+  box-shadow: none !important;
+  cursor: pointer;
+}
+#story-assistant-dialog input[type="range"]::-webkit-slider-runnable-track {
+  height: 6px;
+  background: var(--sa-track) !important;
+  border: 0;
+  border-radius: 5px;
+}
+#story-assistant-dialog input[type="range"]::-moz-range-track {
+  height: 6px;
+  background: var(--sa-track) !important;
+  border: 0;
+  border-radius: 5px;
+}
+#story-assistant-dialog input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -5px;
+  background: var(--sa-accent) !important;
+  border: 2px solid var(--sa-field);
+  border-radius: 50%;
+}
+#story-assistant-dialog input[type="range"]::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  background: var(--sa-accent) !important;
+  border: 2px solid var(--sa-field);
+  border-radius: 50%;
+}
+#story-assistant-dialog input[type="range"]:disabled {
+  --sa-field: var(--sa-disabled-surface);
+  --sa-accent: var(--sa-disabled-ink);
+  cursor: default;
+}
 .sa-slider small { color: var(--sa-muted); font-size: 11px; }
 .sa-extra { display: grid; gap: 7px; margin-block: 4px 8px; }
 .sa-library-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
@@ -149,7 +237,7 @@
 .sa-library-top h3, .sa-library-top p { margin: 0; }
 .sa-library-top p { color: var(--sa-muted); font-size: 13px; }
 .sa-library-list { display: grid; gap: 8px; }
-.sa-dialog .sa-library-list button { display: grid; gap: 3px; text-align: start; white-space: normal; overflow-wrap: anywhere; background: var(--sa-card); }
+.sa-dialog .sa-library-list button { display: grid; gap: 3px; text-align: start; white-space: normal; overflow-wrap: anywhere; --sa-button-bg: var(--sa-card); }
 .sa-library-list small { color: var(--sa-muted); }
 .sa-library-name-row { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: end; gap: 8px; margin-bottom: 14px; }
 @media (max-width: 460px) {
@@ -170,8 +258,12 @@
   --sa-line: #584351;
   --sa-accent: #d99abd;
   --sa-on-accent: #2f1628;
-  --sa-tint: #362a37;
-  --sa-veil: #201527aa;
+  --sa-tint: #403040;
+  --sa-veil: #1b161d;
+  --sa-control-line: #9c8095;
+  --sa-track: #9c8095;
+  --sa-disabled-surface: #372d38;
+  --sa-disabled-ink: #bda9ba;
   --sa-error: #ffabb1;
   color-scheme: dark;
 }
