@@ -1,0 +1,173 @@
+#story-assistant-wand { cursor: pointer; }
+.sa-settings-entry { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.sa-settings-entry .menu_button { margin: 0; min-height: 34px; padding-inline: 12px; }
+.sa-dialog {
+  --sa-paper: #fffcf7;
+  --sa-card: #f8eef1;
+  --sa-field: #fffefa;
+  --sa-ink: #30232f;
+  --sa-muted: #695367;
+  --sa-line: #e4d4de;
+  --sa-accent: #743e64;
+  --sa-on-accent: #fff9fc;
+  --sa-tint: #fbf0f4;
+  --sa-veil: #39233562;
+  --sa-error: #a33342;
+  color-scheme: light;
+  box-sizing: border-box;
+  inline-size: min(610px, calc(100vw - 32px));
+  max-block-size: min(780px, calc(100dvh - 36px));
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--sa-line);
+  border-radius: 21px;
+  color: var(--sa-ink);
+  background: var(--sa-paper);
+  box-shadow: 0 22px 85px #23152459;
+  text-shadow: none;
+  overflow: hidden;
+  font-size: 15px;
+  line-height: 1.48;
+}
+.sa-dialog[open] { display: flex; flex-direction: column; }
+.sa-dialog::backdrop { background: var(--sa-veil); }
+.sa-dialog * { box-sizing: border-box; }
+.sa-header, .sa-footer { padding: 15px 23px; flex: 0 0 auto; }
+.sa-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--sa-line); }
+.sa-header h2 { margin: 0; font-size: 23px; line-height: 1.2; letter-spacing: .07em; }
+.sa-header .sa-header-actions { flex-wrap: nowrap; justify-content: flex-end; }
+.sa-header > div:first-child { min-inline-size: 0; }
+.sa-header p { margin: 4px 0 0; color: var(--sa-muted); font-size: 12px; }
+.sa-body { overflow-y: auto; overscroll-behavior: contain; min-block-size: 0; padding: 19px 23px; }
+.sa-footer { border-top: 1px solid var(--sa-line); }
+.sa-status { color: var(--sa-muted); font-size: 13px; margin: 0 0 8px; overflow-wrap: anywhere; }
+.sa-status.sa-error { color: var(--sa-error); }
+.sa-row, .sa-actions { display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }
+.sa-actions { justify-content: flex-end; }
+.sa-dialog button {
+  appearance: none;
+  margin: 0;
+  min-height: 40px;
+  padding: 6px 12px;
+  border: 1px solid var(--sa-line);
+  border-radius: 9px;
+  background: var(--sa-paper);
+  color: var(--sa-ink);
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.sa-dialog button:hover:not(:disabled) { border-color: var(--sa-accent); }
+.sa-dialog button:focus-visible, .sa-dialog :is(input,textarea,select,summary):focus-visible { outline: 2px solid var(--sa-accent); outline-offset: 2px; }
+.sa-dialog button:disabled { opacity: .55; cursor: default; }
+.sa-dialog button.sa-primary, .sa-dialog button[aria-checked="true"] { color: var(--sa-on-accent); background: var(--sa-accent); border-color: var(--sa-accent); }
+.sa-dialog [data-action="theme"] {
+  display: inline-grid;
+  place-items: center;
+  min-width: 40px;
+  padding: 0;
+  color: var(--sa-accent);
+  background: var(--sa-tint);
+}
+.sa-dialog [data-action="close"] { min-width: 40px; font-size: 21px; padding: 2px 8px; }
+.sa-dialog button.sa-icon-label { display: inline-flex; align-items: center; gap: 6px; }
+.sa-empty, .sa-plan { padding: 15px; margin: 0 0 17px; background: var(--sa-card); border: 1px solid var(--sa-line); border-radius: 13px; }
+.sa-empty, .sa-hint, .sa-caption { color: var(--sa-muted); }
+.sa-plan-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.sa-caption { font-size: 12px; }
+.sa-plan-copy { padding-block: 10px; overflow-wrap: anywhere; }
+.sa-plan-copy h3, .sa-plan-copy p { margin: 3px 0 8px; }
+.sa-plan-copy details { border-top: 1px solid var(--sa-line); padding-block: 7px; }
+.sa-redacted { display: grid; gap: 8px; padding: 5px 0; }
+.sa-redacted i { width: 95%; height: 10px; border-radius: 6px; background: var(--sa-line); }
+.sa-redacted i:nth-child(2) { width: 76%; }
+.sa-redacted i:nth-child(3) { width: 48%; }
+.sa-stage-data { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 5px 12px; margin: 6px 0 3px; font-size: 14px; }
+.sa-stage-data dt { font-weight: 650; }
+.sa-stage-data dd { margin: 0; }
+.sa-form fieldset { margin: 0; padding: 0; border: 0; min-inline-size: 0; display: grid; gap: 11px; }
+.sa-field { display: grid; gap: 4px; min-inline-size: 0; font-weight: 650; }
+.sa-field small { font-weight: 400; color: var(--sa-muted); }
+.sa-dialog .sa-field :is(select,textarea,input[type="text"]) {
+  width: 100%;
+  min-height: 40px;
+  margin: 0;
+  padding: 8px 10px;
+  background: var(--sa-field);
+  color: var(--sa-ink);
+  border: 1px solid var(--sa-line);
+  border-radius: 8px;
+  font: inherit;
+  font-weight: 400;
+}
+/* TT applies its own background to native controls even inside extension dialogs. */
+#story-assistant-dialog[data-theme="light"] .sa-field :is(select, textarea, input[type="text"]) {
+  background: var(--sa-field) !important;
+  color: var(--sa-ink) !important;
+  border: 1px solid var(--sa-line) !important;
+}
+#story-assistant-dialog[data-theme="light"] select option {
+  background-color: var(--sa-field);
+  color: var(--sa-ink);
+}
+.sa-dialog .sa-field textarea { resize: vertical; }
+.sa-dialog .sa-field :is(input,textarea)::placeholder { color: var(--sa-muted); opacity: .84; }
+.sa-hint { margin: -6px 0 0; font-size: 13px; }
+.sa-controls { border-block-start: 1px solid var(--sa-line); padding-block-start: 2px; }
+.sa-dialog summary { cursor: pointer; min-height: 36px; padding-block: 6px; }
+.sa-controls > summary { font-weight: 650; }
+.sa-scene-hint { margin: 0 0 9px; }
+.sa-scenes { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 8px; }
+.sa-scene { position: relative; }
+.sa-scene input { position: absolute; inline-size: 1px; block-size: 1px; opacity: 0; }
+.sa-scene span {
+  display: inline-grid;
+  place-items: center;
+  min-height: 36px;
+  padding: 3px 10px;
+  border: 1px solid var(--sa-line);
+  border-radius: 8px;
+  background: var(--sa-field);
+  cursor: pointer;
+}
+.sa-scene input:checked + span { background: var(--sa-accent); border-color: var(--sa-accent); color: var(--sa-on-accent); }
+.sa-scene input:focus-visible + span { outline: 2px solid var(--sa-accent); outline-offset: 2px; }
+.sa-sliders { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 20px; margin-block: 8px 13px; }
+.sa-slider { min-inline-size: 0; }
+.sa-slider > span, .sa-slider small { display: flex; justify-content: space-between; align-items: center; gap: 4px; }
+.sa-slider output { color: var(--sa-accent); font-weight: 700; }
+.sa-slider input { width: 100%; height: 28px; margin: 0; accent-color: var(--sa-accent); cursor: pointer; }
+.sa-slider small { color: var(--sa-muted); font-size: 11px; }
+.sa-extra { display: grid; gap: 7px; margin-block: 4px 8px; }
+.sa-library-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+.sa-body > .sa-library-top { justify-content: flex-end; }
+.sa-library-top h3, .sa-library-top p { margin: 0; }
+.sa-library-top p { color: var(--sa-muted); font-size: 13px; }
+.sa-library-list { display: grid; gap: 8px; }
+.sa-dialog .sa-library-list button { display: grid; gap: 3px; text-align: start; white-space: normal; overflow-wrap: anywhere; background: var(--sa-card); }
+.sa-library-list small { color: var(--sa-muted); }
+.sa-library-name-row { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: end; gap: 8px; margin-bottom: 14px; }
+@media (max-width: 460px) {
+  .sa-dialog { inline-size: calc(100vw - 16px); max-block-size: calc(100dvh - 18px); border-radius: 16px; }
+  .sa-header,.sa-body,.sa-footer { padding-inline: 13px; }
+  .sa-header-actions { gap: 5px; }
+  .sa-header-actions button { padding-inline: 7px; }
+  .sa-header h2 { font-size: 20px; letter-spacing: .04em; }
+  .sa-sliders { grid-template-columns: 1fr; }
+  .sa-actions { justify-content: flex-start; }
+}
+.sa-dialog[data-theme="dark"] {
+  --sa-paper: #28212a;
+  --sa-card: #362a37;
+  --sa-field: #302731;
+  --sa-ink: #fff2f9;
+  --sa-muted: #d8c1d2;
+  --sa-line: #584351;
+  --sa-accent: #d99abd;
+  --sa-on-accent: #2f1628;
+  --sa-tint: #362a37;
+  --sa-veil: #201527aa;
+  --sa-error: #ffabb1;
+  color-scheme: dark;
+}

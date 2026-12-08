@@ -1,0 +1,142 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {applyPlan, buildRequest, getStoryContext, parsePlan, readState, restorePrevious, stagePrompt} from './story.js';
+import {archiveScript, getLibrary, libraryScope, loadScript, writeLibrary} from './library.js';
+import {dimensions, templates, templateValues} from './templates.js';
+
+const stage = (n) => ({
+  title:'标题' + n, goal:'寻找合作的契机' + n, opportunity:'看到一份待核对的名单',
+  alternative:'从已经发生的事找交集', doneWhen:'双方自愿交换了信息',
+  spoiler:'某人其实是幕后指使' + n, revealWhen:'双方核对完证据',
+});
+const outline = {title:'测试主线',arc:'逐步解开交易背后的真相',stages:[stage(1),stage(2),stage(3)]};
+
+test('all templates have nine independent values in the range 1–10', () => {
+  for (const [id] of templates) {
+    const values = Object.values(templateValues(id));
+    assert.equal(values.length, dimensions.length);
+    assert.ok(values.every(x => Number.isInteger(x) && x >= 1 && x <= 10));
+  }
+});
+
+test('adult template defaults to high NSFW and retains manual adjustment', () => {
+  const draft = readState({draft:{template:'adult'}}).draft;
+  assert.equal(draft.values.nsfw,10);
+  const custom = readState({draft:{template:'adult',values:{nsfw:1},avoid:'避雷条目'}}).draft;
+  const request = buildRequest({recent:[]},custom);
+  assert.match(request.system,/纯 NSFW 模板/);
+  assert.equal(JSON.parse(request.input).settings.dimensions['NSFW 占比'],1);
+  assert.equal(JSON.parse(request.input).settings.avoid,'避雷条目');
+});
+
+test('scene preferences are optional, validated and included in the planning request', () => {
+  const initial = readState().draft;
+  assert.equal(JSON.parse(buildRequest({recent:[]},initial).input).settings.scenes,undefined);
+  const draft = readState({draft:{scenes:['reversal','take-sides','reversal','unknown']}}).draft;
+  assert.deepEqual(draft.scenes,['take-sides','reversal']);
+  const request = buildRequest({recent:[]},draft);
+  assert.deepEqual(JSON.parse(request.input).settings.scenes.map(scene => scene.name),['当众站队','反将一军']);
+  assert.match(request.system,/每个阶段至少有一个能直接开演的主场戏/);
+  assert.match(request.system,/上一场戏的结果成为下一场的原因/);
+});
+
+test('the first plan starts off and the short prompt omits spoilers and other stages', () => {
+  const state = applyPlan(readState(), parsePlan(JSON.stringify(outline)));
+  assert.equal(stagePrompt(state), '');
+  const prompt = stagePrompt({...state,enabled:true});
+  assert.ok(prompt.length <= 300);
+  assert.match(prompt,/寻找合作的契机1/);
+  assert.match(prompt,/沿用预设格式与选项/);
+  assert.doesNotMatch(prompt,/名单.*名单|幕后指使|交易背后|契机2|核对完证据/);
+});
+
+test('enable preference can be saved before any plan and applies after generation', () => {
+  const waiting = readState({enabled:true});
+  assert.equal(waiting.enabled,true);
+  assert.equal(waiting.plan,null);
+  assert.equal(stagePrompt(waiting),'');
+  const next = applyPlan(waiting,parsePlan(JSON.stringify(outline)));
+  assert.equal(next.enabled,true);
+  assert.match(stagePrompt(next),/寻找合作的契机1/);
+});
+
+test('revision only sends a short outline and keeps completed stages and their numbering', () => {
+  const initial = {...applyPlan(readState(),parsePlan(JSON.stringify(outline))),stage:1,enabled:true};
+  const payload = buildRequest({recent:[]},initial.draft,initial);
+  assert.match(payload.system,/写 2 个阶段/);
+  assert.equal(JSON.parse(payload.input).settings.dimensions['NSFW 占比'],1);
+  const custom = {...initial.draft,values:{...initial.draft.values,nsfw:8}};
+  assert.equal(JSON.parse(buildRequest({recent:[]},custom).input).settings.dimensions['NSFW 占比'],8);
+  assert.doesNotMatch(payload.input,/幕后指使/);
+  const revised = applyPlan(initial,parsePlan(JSON.stringify({...outline,stages:[stage('新二'),stage('新三')]}),2),true);
+  assert.equal(revised.plan.stages[0].goal,initial.plan.stages[0].goal);
+  assert.equal(revised.stage,1);
+  assert.equal(revised.enabled,true);
+  assert.match(stagePrompt(revised),/新二/);
+  assert.deepEqual(restorePrevious(revised),initial);
+});
+
+test('invalid or truncated generations are rejected without constructing state', () => {
+  assert.throws(() => parsePlan('{"title":"片段"'),/完整/);
+  assert.throws(() => parsePlan(JSON.stringify({...outline, stages:[stage(1)]})),/缺少/);
+  assert.throws(() => parsePlan(JSON.stringify({...outline, stages:[{...stage(1),doneWhen:''},stage(2),stage(3)]})),/缺少/);
+});
+
+test('context uses the opening when empty and bounds recent prose, removing hidden markup', () => {
+  const ctx = {name1:'U',name2:'C',characterId:0,characters:[{first_mes:'开场。'}]};
+  assert.equal(getStoryContext(ctx).opening,'开场。');
+  const chat = [{mes:'早期开场。',name:'C',extra:{memory:'既有短摘要'}},...Array.from({length:15},() => ({mes:'故事。'.repeat(1100),name:'C'}))];
+  chat.push({mes:'<foundation>私下构思</foundation><content>最后一条。</content><tts>C|平静|配音载荷</tts>',name:'C'});
+  const result = getStoryContext({...ctx,chat});
+  assert.equal(result.summary,'既有短摘要');
+  assert.equal(result.opening,'早期开场。');
+  assert.equal(result.recent.at(-1).text,'最后一条。');
+  assert.ok(result.recent.length <= 8);
+  assert.ok(result.recent.reduce((n,x) => n + x.text.length,0) <= 4800);
+});
+
+test('library follows the character avatar across chats and keeps groups separate', async () => {
+  const extensionSettings = {}, saves = [];
+  const character = {characterId:0,characters:[{avatar:'card-a.png',name:'角色'}],extensionSettings,saveSettingsDebounced:()=>saves.push(true)};
+  const state = {...readState({plan:outline,stage:1}),enabled:true};
+  const archived = archiveScript([],state,1);
+  await writeLibrary({...character,chatId:'one'},archived.scripts);
+  assert.deepEqual(getLibrary({...character,chatId:'two'}),archived.scripts);
+  assert.deepEqual(getLibrary({...character,characters:[{avatar:'card-b.png',name:'角色'}]}),[]);
+  assert.deepEqual(getLibrary({...character,groupId:'g'}),[]);
+  assert.equal(libraryScope({...character,groupId:'g'}),'group:g');
+  assert.equal(saves.length,1);
+});
+
+test('archive is independent of chat edits and duplicate saves reuse the same entry', () => {
+  const state = readState({plan:outline,stage:1});
+  const {scripts,item} = archiveScript([],state,1);
+  assert.equal(archiveScript(scripts,state,2).added,false);
+  assert.equal(archiveScript(scripts,state,2).item.id,item.id);
+  state.plan.stages[1].goal='changed';
+  assert.notEqual(item.plan.stages[1].goal,state.plan.stages[1].goal);
+});
+
+test('loading a script creates a paused copy and keeps the previous chat route restorable', () => {
+  const active = readState({plan:{...outline,title:'原主线'},stage:2,enabled:true});
+  const {item} = archiveScript([],readState({plan:outline,stage:1}),1);
+  assert.equal(loadScript(active,item).stage,0);
+  const resumed = loadScript(active,item,true);
+  assert.equal(resumed.stage,1);
+  assert.equal(stagePrompt(resumed),'');
+  assert.equal(restorePrevious(resumed).plan.title,'原主线');
+  resumed.plan.stages[0].goal='local edit';
+  assert.notEqual(resumed.plan.stages[0].goal,item.plan.stages[0].goal);
+});
+
+test('library save failure restores that scope while removing a favorite preserves other characters', async () => {
+  const ctx = {characterId:0,characters:[{avatar:'card-a.png'},{avatar:'card-b.png'}],extensionSettings:{},saveSettingsDebounced:()=>{}};
+  const {scripts} = archiveScript([],readState({plan:outline}),1);
+  await writeLibrary(ctx,scripts);
+  await writeLibrary({...ctx,characterId:1},scripts);
+  await assert.rejects(writeLibrary({...ctx,saveSettingsDebounced:()=>{throw Error('failed');}},[]),/保存失败/);
+  assert.equal(getLibrary(ctx).length,1);
+  await writeLibrary(ctx,[]);
+  assert.equal(getLibrary(ctx).length,0);
+  assert.equal(getLibrary({...ctx,characterId:1}).length,1);
+});

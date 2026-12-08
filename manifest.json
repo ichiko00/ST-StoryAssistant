@@ -1,0 +1,14 @@
+{
+  "display_name": "剧本管家",
+  "version": "0.1.5",
+  "js": "index.js",
+  "css": "style.css",
+  "loading_order": 60,
+  "minimum_client_version": "1.13.2",
+  "auto_update": false,
+  "hooks": {
+    "enable": "enable",
+    "disable": "disable",
+    "delete": "disable"
+  }
+}
