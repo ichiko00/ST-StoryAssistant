@@ -31,10 +31,10 @@ function save(target, state) {
   const now = currentChat();
   if (!sameChat(target, now)) throw Error('聊天已切换，本次改动未应用。');
   const saveMetadata = now.ctx.saveMetadata || now.ctx.saveMetadataDebounced;
-  if (typeof saveMetadata !== 'function') throw Error('当前 TT 版本无法保存聊天元数据。');
+  if (typeof saveMetadata !== 'function') throw Error('当前酒馆版本无法保存聊天元数据。');
   now.metadata[metadataKey] = state;
   Promise.resolve(saveMetadata.call(now.ctx)).catch(() => {
-    if (sameChat(now)) feedback('写入聊天存档失败，请检查 TT 存储。', true);
+    if (sameChat(now)) feedback('写入聊天存档失败，请检查酒馆存储。', true);
   });
 }
 
@@ -71,7 +71,7 @@ async function requestPlan(ctx, draft, payload, signal) {
     const reply = await manager.sendRequest(draft.profileId, prompt, responseLength, {stream:false, signal});
     return typeof reply === 'string' ? reply : reply?.content ?? reply?.choices?.[0]?.message?.content;
   }
-  if (!ctx.generateRaw) throw Error('当前 TT 版本没有提供后台生成接口。');
+  if (!ctx.generateRaw) throw Error('当前酒馆版本没有提供后台生成接口。');
   return ctx.generateRaw({prompt:payload.input, systemPrompt:payload.system, responseLength, trimNames:false, signal});
 }
 
@@ -97,7 +97,7 @@ async function generate(revise) {
     status = {text:revise ? '剩余阶段已调整。可以恢复上一版。' : updated.enabled ? '新主线已保存，将用于下一次正文生成。' : '大纲已保存。启用主线后，会在你下一次生成正文时生效。'};
   } catch (error) {
     if (job === task && sameChat(target) && !task.controller.signal.aborted) {
-      const message = error instanceof TypeError ? '连接失败，请检查 TT 的模型连接。' : String(error?.message || '生成失败。').slice(0, 220);
+      const message = error instanceof TypeError ? '连接失败，请检查酒馆当前的模型连接。' : String(error?.message || '生成失败。').slice(0, 220);
       status = {text:message,error:true};
     }
   } finally {
@@ -197,7 +197,7 @@ function draftForm(state, ctx) {
       <div class="sa-extra">${fields.map(([id,label,max]) => `<label class="sa-field"><span>${label}</span><input type="text" name="${id}" maxlength="${max}" value="${escape(draft[id])}"></label>`).join('')}</div>
     </details>
     <label class="sa-field"><span>大纲模型连接</span>
-      <select name="profileId"><option value="">TT 当前文字连接</option>
+      <select name="profileId"><option value="">酒馆当前文字连接</option>
       ${connections.map(p => `<option value="${escape(p.id)}" ${p.id === draft.profileId ? 'selected' : ''}>${escape(p.name)}</option>`).join('')}
       ${missing ? `<option selected value="${escape(draft.profileId)}">原连接不可用，请重新选择</option>` : ''}</select>
     </label>
