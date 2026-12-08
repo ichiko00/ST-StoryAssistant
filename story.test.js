@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {applyPlan, buildRequest, describePlanError, getStoryContext, parsePlan, readState, restorePrevious, stagePrompt} from './story.js';
 import {archiveScript, getLibrary, libraryScope, loadScript, writeLibrary} from './library.js';
+import {extractSentMemory, memoryLimit} from './context-memory.js';
 import {dimensions, templates, templateValues} from './templates.js';
 
 const stage = (n) => ({
@@ -113,10 +114,10 @@ test('context uses the opening when empty and bounds recent prose, removing hidd
   chat.push({mes:'<foundation>私下构思</foundation><content>最后一条。</content><tts>C|平静|配音载荷</tts>',name:'C'});
   const result = getStoryContext({...ctx,chat});
   assert.equal(result.summary,'既有短摘要');
-  assert.equal(result.opening,'早期开场。');
+  assert.equal(result.opening,'');
   assert.equal(result.recent.at(-1).text,'最后一条。');
-  assert.ok(result.recent.length <= 8);
-  assert.ok(result.recent.reduce((n,x) => n + x.text.length,0) <= 4800);
+  assert.equal(result.recent.length,2);
+  assert.ok(result.recent.reduce((n,x) => n + x.text.length,0) <= 1400);
 });
 
 test('library follows the character avatar across chats and keeps groups separate', async () => {
@@ -163,4 +164,37 @@ test('library save failure restores that scope while removing a favorite preserv
   await writeLibrary(ctx,[]);
   assert.equal(getLibrary(ctx).length,0);
   assert.equal(getLibrary({...ctx,characterId:1}).length,1);
+});
+
+test('reuse only marked memory actually present in the outgoing prompt', () => {
+  const injected = '前情是：两人已经交换文件。';
+  const prompts = {
+    'myphone.entry.memory': {value:injected},
+    'hidden.summary': {value:'这份摘要存在，但并未进入本轮请求。'},
+    'story-assistant.current-stage': {value:'给角色的常驻主线指令。'},
+  };
+  const data = {messages:[
+    {role:'system',content:'预设文字。\n' + injected + '\n给角色的常驻主线指令。'},
+    {role:'system',content:[{type:'text',text:'<story_memory>两人约好下个月见。</story_memory>'},{type:'image_url',image_url:{url:'data:...'}}]},
+    {role:'user',content:'<memory>用户的台词里碰巧写了标签</memory>'},
+  ]};
+  assert.equal(extractSentMemory(data,prompts),injected+'\n两人约好下个月见。');
+  assert.equal(extractSentMemory({prompt:'人物设定\n'+injected},prompts),injected);
+  assert.equal(extractSentMemory({messages:[{role:'system',content:'普通的系统提示。'}]},prompts),'');
+  const giant='剧情'.repeat(2000);
+  assert.equal(extractSentMemory({messages:[{role:'system',content:'<memory>'+giant+'</memory>'}]}).length,memoryLimit);
+});
+
+test('sent memory takes precedence and no-memory fallback takes only three recent messages', () => {
+  const chat = Array.from({length:9},(_,i)=>({mes:'第'+i+'条。'.repeat(500)}));
+  const fallback = getStoryContext({chat});
+  assert.equal(fallback.summary,'');
+  assert.equal(fallback.recent.length,3);
+  assert.ok(fallback.opening.length <= 300);
+  assert.ok(fallback.recent.reduce((n,x) => n + x.text.length,0) <= 2200);
+  chat.at(-1).extra = {memory:'酒馆旧摘要'};
+  const actual = getStoryContext({chat},'模型已经收到的最新记忆');
+  assert.equal(actual.summary,'模型已经收到的最新记忆');
+  assert.equal(actual.recent.length,2);
+  assert.equal(actual.opening,'');
 });

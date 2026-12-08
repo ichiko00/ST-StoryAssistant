@@ -2,6 +2,7 @@ import {dimensions, sceneIdeas, templates, templateById, templateValues} from '.
 import {applyPlan, buildRequest, defaultOutputLimit, describePlanError, getStoryContext, metadataKey, outputLimits, parsePlan, promptKey, readState, restorePrevious, stagePrompt, storyTypes} from './story.js';
 
 import {archiveScript, getLibrary, libraryScope, loadScript, writeLibrary} from './library.js';
+import {extractSentMemory} from './context-memory.js';
 
 const context = () => globalThis.SillyTavern?.getContext?.();
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
@@ -16,6 +17,7 @@ const eye = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke=
 let enabled = false, timer, mountTimer, dialog, owner, job, status = null, reveal = 'none';
 const removers = [], launchers = [];
 let libraryOpen = false, libraryItem = '', libraryReveal = false, libraryDelete = false;
+let requestOwner = null, memorySnapshot = null;
 
 function currentChat() {
   const ctx = context(), id = ctx?.getCurrentChatId?.() ?? ctx?.chatId;
@@ -54,7 +56,24 @@ function setPrompt(value = '') {
 function onGeneration(type, _options, dryRun) {
   const chat = currentChat();
   const isStory = storyTypes.has(type) || type === undefined;
+  if (!dryRun) requestOwner = isStory ? chat : null;
   setPrompt(enabled && chat && isStory && !dryRun ? stagePrompt(readState(chat.metadata[metadataKey])) : '');
+}
+
+function captureMemory(data) {
+  const now = currentChat();
+  if (!sameChat(requestOwner, now)) return;
+  memorySnapshot = {owner:now, summary:extractSentMemory(data, now.ctx.extensionPrompts)};
+}
+
+function finishStoryRequest() {
+  requestOwner = null;
+  setPrompt();
+}
+
+function clearStoryMemory() {
+  requestOwner = null;
+  memorySnapshot = null;
 }
 
 function profiles(ctx) {
@@ -79,14 +98,15 @@ async function generate(revise) {
   if (job || !sameChat(owner)) return;
   const target = owner, state = readState(target.metadata[metadataKey]);
   if (revise && !state.plan) return;
-  const story = getStoryContext(target.ctx);
+  const sentMemory = sameChat(memorySnapshot?.owner, target) ? memorySnapshot.summary : '';
+  const story = getStoryContext(target.ctx, sentMemory);
   const payload = buildRequest(story, state.draft, revise ? state : null);
   const expected = revise ? state.plan.stages.length - state.stage : null;
   const task = {controller:new AbortController(), target};
   job = task;
   const contextNote = story.recent.length ? '近期正文 ' + story.recent.length + ' 条' : story.opening ? '开场白' : '角色设定';
   const inputLength = payload.system.length + payload.input.length;
-  status = {text:(revise ? '正在调整剩余阶段' : '正在生成隐藏大纲') + '… 已读取：' + contextNote + (story.summary ? '、已有摘要' : '') + '。请求约 ' + inputLength + ' 字符。'};
+  status = {text:(revise ? '正在调整剩余阶段' : '正在生成隐藏大纲') + '… 已读取：' + contextNote + (story.summary ? (sentMemory ? '、正文已发送的记忆' : '、本聊天保存的摘要') : '') + '。请求约 ' + inputLength + ' 字符。'};
   render();
   try {
     const answer = await requestPlan(target.ctx, state.draft, payload, task.controller.signal);
@@ -473,6 +493,7 @@ function openDialog() {
 }
 
 function chatChanged() {
+  clearStoryMemory();
   cancelJob();
   setPrompt();
   owner = currentChat();
@@ -541,8 +562,18 @@ export function enable() {
       removers.push(() => ctx.eventSource.removeListener?.(id, listener));
     }
     listen('GENERATION_AFTER_COMMANDS', onGeneration);
-    listen('GENERATION_ENDED', () => setPrompt());
-    listen('GENERATION_STOPPED', () => setPrompt());
+    listen('CHAT_COMPLETION_SETTINGS_READY', data => {
+      if (storyTypes.has(data?.type) && Array.isArray(data.messages)) captureMemory(data);
+    });
+    listen('GENERATE_AFTER_DATA', (data, dryRun) => {
+      if (!dryRun && context()?.mainApi !== 'openai' && typeof data?.prompt === 'string') captureMemory(data);
+    });
+    listen('GENERATION_ENDED', finishStoryRequest);
+    listen('GENERATION_STOPPED', finishStoryRequest);
+    listen('MESSAGE_EDITED', clearStoryMemory);
+    listen('MESSAGE_DELETED', clearStoryMemory);
+    listen('MESSAGE_SWIPED', clearStoryMemory);
+    listen('MAIN_API_CHANGED', clearStoryMemory);
     listen('CHAT_CHANGED', chatChanged);
     listen('APP_READY', mountLaunchers);
   }
@@ -551,6 +582,7 @@ export function enable() {
 
 export function disable() {
   enabled = false;
+  clearStoryMemory();
   clearTimeout(timer);
   clearTimeout(mountTimer);
   cancelJob();
