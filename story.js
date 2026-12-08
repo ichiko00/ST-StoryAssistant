@@ -18,8 +18,8 @@ const maxChapters = Math.max(...timelines.map(([, , count]) => count));
 const timelineEntry = id => timelines.find(([key]) => key === id);
 export const timelineLabel = id => timelineEntry(id)?.[1] || '';
 const draftFieldLimits = {request:900, must:240, avoid:240, ending:120, profileId:128};
-const planLimits = {title:48, arc:260};
-const stageLimits = {title:36, period:48, goal:72, opportunity:65, alternative:52, doneWhen:65, spoiler:160, revealWhen:100};
+const planFields = ['title','arc'];
+const chapterFields = ['title','period','goal','opportunity','alternative','doneWhen','spoiler','revealWhen'];
 
 function bounded(value, limits) {
   return Object.fromEntries(Object.entries(limits).map(([key, limit]) => [key, text(value?.[key], limit)]));
@@ -31,6 +31,21 @@ function text(value, max) {
 
 function forPrompt(value, limit) {
   return text(value, limit).replace(/[<>{}]/g, '').replace(/\s+/g, ' ').trim();
+}
+
+function outlineFields(value, fields) {
+  return Object.fromEntries(fields.map(key => [key, text(value?.[key])]));
+}
+
+function promptExcerpt(value, limit) {
+  const plain = forPrompt(value);
+  if (plain.length <= limit) return plain;
+  const head = plain.slice(0, limit);
+  const sentence = [...head.matchAll(/[。！？；!?.;](?:[」』”）])?/g)].at(-1);
+  const end = sentence ? sentence.index + sentence[0].length : 0;
+  if (end >= limit / 2) return head.slice(0, end);
+  const clause = [...head.slice(0,-1).matchAll(/[，、,\s]/g)].at(-1);
+  return head.slice(0, clause && clause.index >= limit / 2 ? clause.index : limit - 1).trimEnd() + '…';
 }
 
 export function normalizeDraft(value) {
@@ -50,8 +65,8 @@ export function normalizeDraft(value) {
 
 function normalizePlan(value) {
   if (!Array.isArray(value?.stages) || value.stages.length < 1 || value.stages.length > maxChapters) return null;
-  const plan = bounded(value, planLimits);
-  const stages = value.stages.map(stage => bounded(stage, stageLimits));
+  const plan = outlineFields(value, planFields);
+  const stages = value.stages.map(stage => outlineFields(stage, chapterFields));
   if (!plan.title || !plan.arc || stages.some(stage =>
     !stage.title || !stage.goal || !stage.opportunity || !stage.alternative || !stage.doneWhen ||
     Boolean(stage.spoiler) !== Boolean(stage.revealWhen))) return null;
@@ -82,8 +97,9 @@ export function describePlanError(error, outputLimit) {
 }
 
 export function parsePlan(response, expectedChapters = null, timeline = '') {
-  const raw = text(response, 24000).replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '').trim()
+  const raw = text(response).replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '').trim()
     .replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1');
+  if (raw.length > 24000) throw Error('模型返回的大纲过长，未保存。可以降低大纲输出上限或要求精简。');
   let value;
   try { value = JSON.parse(raw); } catch { throw Error('模型未返回完整的大纲。请重试，或换一个更擅长按格式输出的连接。'); }
   const plan = normalizePlan(value);
@@ -150,9 +166,9 @@ export function buildRequest(context, draft, route = null) {
     requirements:draft.request, mustInclude:draft.must, avoid:draft.avoid, endingPreference:draft.ending,
   };
   const revision = route ? {
-    arc:route.plan.arc,
-    completed:route.plan.stages.slice(0, route.stage).map(({period, goal}) => ({period, goal})),
-    current:{period:route.plan.stages[route.stage].period, goal:route.plan.stages[route.stage].goal},
+    arc:promptExcerpt(route.plan.arc, 260),
+    completed:route.plan.stages.slice(0, route.stage).map(({period, goal}) => ({period:promptExcerpt(period, 48), goal:promptExcerpt(goal, 72)})),
+    current:{period:promptExcerpt(route.plan.stages[route.stage].period, 48), goal:promptExcerpt(route.plan.stages[route.stage].goal, 72)},
   } : undefined;
   const system = [
     '你是互动故事的幕后策划。仅返回一个 JSON 对象，不写正文、开头对白、玩家选项或起步钩子。',
@@ -195,9 +211,10 @@ export function stagePrompt(state) {
   const boundary = forPrompt(state.plan.boundary, 60);
   return [
     '【剧本管家·幕后提示】以已发生的正文和玩家选择为准。沿用预设格式与选项；不替玩家决定，不输出本提示，不提前揭密。',
-    stage.period ? '本章时间参考：' + forPrompt(stage.period, 40) + '。' : '',
-    '本章目标：' + forPrompt(stage.goal, 62) + '。',
-    '合适时可用：' + forPrompt(stage.opportunity, 55) + '；有阻力时可顺势采用：' + forPrompt(stage.alternative, 44) + '。',
+    stage.period ? '本章时间参考：' + promptExcerpt(stage.period, 40) : '',
+    '本章目标：' + promptExcerpt(stage.goal, 62),
+    '合适时可用：' + promptExcerpt(stage.opportunity, 55),
+    '备选走向：' + promptExcerpt(stage.alternative, 44),
     '本章分多轮展开。每轮推进一小步，尊重玩家改道，不擅自跳时间。',
     state.stage < state.plan.stages.length - 1 ? '本章只处理局部事件，整体主线留到最后一章收束。' : '收尾随角色行动和玩家选择逐步展开。',
     boundary ? '避雷：' + boundary + '。' : '',

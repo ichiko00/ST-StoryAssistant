@@ -74,10 +74,10 @@
 .sa-dialog button.sa-icon-label { display: inline-flex; align-items: center; gap: 6px; }
 .sa-empty, .sa-plan { padding: 15px; margin: 0 0 17px; background: var(--sa-card); border: 1px solid var(--sa-line); border-radius: 13px; }
 .sa-empty, .sa-hint, .sa-caption { color: var(--sa-muted); }
-.sa-plan-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.sa-plan-top { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
 .sa-caption { font-size: 12px; }
 .sa-plan-copy { padding-block: 10px; overflow-wrap: anywhere; }
-.sa-plan-copy h3, .sa-plan-copy p { margin: 3px 0 8px; }
+.sa-plan-copy h3, .sa-plan-copy p { margin: 3px 0 8px; white-space: pre-wrap; }
 .sa-plan-copy details { border-top: 1px solid var(--sa-line); padding-block: 7px; }
 .sa-redacted { display: grid; gap: 8px; padding: 5px 0; }
 .sa-redacted i { width: 95%; height: 10px; border-radius: 6px; background: var(--sa-line); }
@@ -85,7 +85,7 @@
 .sa-redacted i:nth-child(3) { width: 48%; }
 .sa-stage-data { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 5px 12px; margin: 6px 0 3px; font-size: 14px; }
 .sa-stage-data dt { font-weight: 650; }
-.sa-stage-data dd { margin: 0; }
+.sa-stage-data dd { min-inline-size: 0; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .sa-form fieldset { margin: 0; padding: 0; border: 0; min-inline-size: 0; display: grid; gap: 11px; }
 .sa-field { display: grid; gap: 4px; min-inline-size: 0; font-weight: 650; }
 .sa-field small { font-weight: 400; color: var(--sa-muted); }

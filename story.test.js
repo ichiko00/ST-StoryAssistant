@@ -135,6 +135,34 @@ test('revisions keep the original span and normal turns defer the finale', () =>
   assert.doesNotMatch(stagePrompt({...state,stage:8}),/最后一章收束/);
 });
 
+test('long outline fields stay intact through parsing, chat metadata and library reuse', () => {
+  const fields = Object.fromEntries(Object.keys(stage(1)).map(key => [key, '这里是第一段。\n' + '完整剧情细节'.repeat(30) + key + '完整结尾。']));
+  fields.period = '从约定的那天到第二场庆典前一晚，国都的钟楼一直在修复，而山里的道路已经通车。'.repeat(3);
+  const raw = {...outline, title:'长标题'.repeat(20), arc:'完整主线。'.repeat(80), stages:Array.from({length:6},()=>fields)};
+  const parsed = parsePlan(JSON.stringify(raw),6,'week');
+  assert.equal(parsed.title,raw.title);
+  assert.equal(parsed.arc,raw.arc);
+  assert.deepEqual(parsed.stages[0],fields);
+  const state = readState(applyPlan(readState(),parsed));
+  const {item} = archiveScript([],state,1);
+  const reused = loadScript(readState(),item);
+  assert.deepEqual(item.plan.stages[0],fields);
+  assert.deepEqual(reused.plan.stages[0],fields);
+  const short = stagePrompt({...state,enabled:true});
+  assert.doesNotMatch(short,/完整结尾/);
+  assert.match(short,/…/);
+  assert.equal(state.plan.stages[0].opportunity,fields.opportunity);
+  assert.ok(JSON.stringify(buildRequest({recent:[]},state.draft,state)).length < 5000);
+});
+
+test('short active outline prompt favors complete sentences and keeps within the original field budget', () => {
+  const complete = '第一场由角色先对旧账作出回应，并从曾经一起查看的账单里找回了关键线索。';
+  const plan = {...outline,stages:[{...stage(1),opportunity:complete+'这件未立即解决的新事情还需要另一位在场的角色查清来龙去脉才能给出回应。'.repeat(10)},stage(2),stage(3)]};
+  const prompt = stagePrompt(readState({plan,enabled:true}));
+  assert.match(prompt,new RegExp('合适时可用：'+complete+'\n'));
+  assert.doesNotMatch(prompt,/这件未立即解决/);
+});
+
 test('invalid or truncated generations are rejected without constructing state', () => {
   assert.throws(() => parsePlan('{"title":"片段"'),/完整/);
   assert.throws(() => parsePlan(JSON.stringify({...outline, stages:[stage(1)]})),/缺少/);
