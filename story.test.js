@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {applyPlan, buildRequest, describePlanError, getStoryContext, parsePlan, readState, restorePrevious, stagePrompt} from './story.js';
 import {archiveScript, getLibrary, libraryScope, loadScript, writeLibrary} from './library.js';
+import {chapterMarker, chapterProgress, restartProgress, stripChapterMarkers} from './chapter-progress.js';
 import {extractSentMemory, memoryLimit} from './context-memory.js';
 import {dimensions, templates, templateValues} from './templates.js';
 
@@ -51,6 +52,54 @@ test('obsolete scenes are discarded and selected adult scenes follow the current
   const enabled = buildRequest({recent:[]},{...off,values:{...off.values,nsfw:3}});
   assert.deepEqual(JSON.parse(enabled.input).settings.scenes.map(scene => scene.name),['主动接吻','口交','性爱后的亲密']);
   assert.match(enabled.system,/直接把所选性行为安排为可展开的戏/);
+});
+
+test('current chapter is derived from completed active replies, including reload and rewind', () => {
+  const state = readState({plan:outline,progressKey:'validkey12',enabled:true});
+  const first = chapterMarker(state.progressKey,0);
+  const second = chapterMarker(state.progressKey,1);
+  const final = chapterMarker(state.progressKey,2);
+  const chat = [
+    {mes:'这条不算：'+first,is_user:true},
+    {mes:'正文，第一章完成。\n'+first},
+    {mes:'仍在尝试，重复的第一章标记也不会多走一章。\n'+first},
+    {mes:'第二章完成。\n'+second},
+  ];
+  assert.equal(chapterProgress(state,chat).stage,2);
+  assert.equal(chapterProgress(readState(JSON.parse(JSON.stringify(state))),chat).stage,2);
+  for (const type of ['regenerate','swipe','continue']) assert.equal(chapterProgress(state,chat,type).stage,1);
+  assert.equal(chapterProgress(state,chat.slice(0,-1)).stage,1);
+  const swapped = [...chat.slice(0,-1),{mes:'当前所选版本尚未满足完成条件。',swipes:[chat.at(-1).mes]}];
+  assert.equal(chapterProgress(state,swapped).stage,1);
+  assert.equal(chapterProgress(state,[...chat,{mes:'最后一章完成。\n'+final}]).completed,true);
+  assert.equal(stagePrompt(chapterProgress(state,[...chat,{mes:'最后一章完成。\n'+final}])),'');
+});
+
+test('chapter markers only count once per reply and only for this run and in order', () => {
+  const state = readState({plan:outline,progressKey:'validkey12',enabled:true});
+  const first = chapterMarker(state.progressKey,0);
+  const second = chapterMarker(state.progressKey,1);
+  const older = chapterMarker('outdatedkey9',0);
+  const rows = [
+    {mes:'跨了一章。\n'+second},
+    {mes:'旧剧本的输出。\n'+older},
+    {mes:'系统行。\n'+first,is_system:true},
+    {mes:'把标记嵌在正文中：'+first},
+    {mes:'普通回复。\n'+first+'\n后面还有正文。'},
+  ];
+  assert.equal(chapterProgress(state,rows).stage,0);
+  assert.equal(chapterProgress(state,[...rows,{mes:'已经完成第一章。\n'+first}]).stage,1);
+  const spaced = '<!-- sa-done:validkey12:1 -->';
+  assert.equal(chapterProgress(state,[{mes:'已经完成第一章。\n'+spaced}]).stage,1);
+  assert.equal(stripChapterMarkers('已完成。\n'+spaced),'已完成。\n');
+  assert.equal(chapterProgress(state,[{mes:'内容。\n'+first+'\n'+second}]).stage,0);
+  const manual = restartProgress({...state,stage:1});
+  assert.equal(chapterProgress(manual,[{mes:'上一版本的结果。\n'+second}]).stage,1);
+  assert.notEqual(manual.progressKey,state.progressKey);
+  const prompt = stagePrompt(state);
+  assert.match(prompt,/本章完成条件：双方自愿交换了信息/);
+  assert.ok(prompt.includes(first));
+  assert.doesNotMatch(prompt,/幕后指使/);
 });
 
 test('the first plan starts off and the short prompt omits spoilers and other stages', () => {

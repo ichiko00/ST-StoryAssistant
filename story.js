@@ -1,5 +1,6 @@
 import {dimensions, sceneIdeas, templateById, templateValues} from './templates.js';
 import {memoryLimit} from './context-memory.js';
+import {chapterMarker, normalizeProgressKey} from './chapter-progress.js';
 
 export const metadataKey = 'storyAssistant';
 export const promptKey = 'story-assistant.current-stage';
@@ -77,7 +78,7 @@ function normalizePlan(value) {
 function normalizeRoute(value) {
   const plan = normalizePlan(value?.plan);
   const stage = plan ? Math.min(plan.stages.length - 1, Math.max(0, Math.floor(Number(value?.stage) || 0))) : 0;
-  return {plan, stage, enabled: value?.enabled === true};
+  return {plan, stage, enabled: value?.enabled === true, progressKey:normalizeProgressKey(value?.progressKey)};
 }
 
 export function readState(value) {
@@ -184,7 +185,7 @@ export function buildRequest(context, draft, route = null) {
     '每章预留多轮互动的空间，让铺垫、回应、后果能分别展开。推进速度主要影响章内节奏；避免把找线索、正面对抗和结局都塞进同一章。',
     ...(timeline ? [(route ? '从原主线开端计算，整本主线仍大致横跨' : '从当前故事时点起，整本主线大致横跨') + span + '。每章的 period 只标记故事内的大致时间或区间，按时间先后排列。留出适合展开的场景，时间跨度不等于每轮必须快进。'] : []),
     route ? '这是调整主线。保持已完成的章节、总体方向与已有时间线，只重排当前章及之后的章节。' : '从当前处境续接。不回顾剧情代替新主线。',
-    '在 stages 中写 ' + expectedChapters + ' 个章节。格式：{"title":"简短标题","arc":"总体走向","stages":[{"title":"章节标题","period":"本章大致时间，例如第2周末","goal":"本章局部目标","opportunity":"不揭底的主场戏：谁做了什么，眼前变了什么","alternative":"玩家改道时的具体承接","doneWhen":"本章结束的可观察信号","spoiler":"章内隐藏信息，没有填空串","revealWhen":"揭晓条件，没有填空串"}]}。',
+    '在 stages 中写 ' + expectedChapters + ' 个章节。格式：{"title":"简短标题","arc":"总体走向","stages":[{"title":"章节标题","period":"本章大致时间，例如第2周末","goal":"本章局部目标","opportunity":"不揭底的主场戏：谁做了什么，眼前变了什么","alternative":"玩家改道时的具体承接","doneWhen":"本章结束的可观察信号，写已发生的事件结果，不写隐藏答案","spoiler":"章内隐藏信息，没有填空串","revealWhen":"揭晓条件，没有填空串"}]}。',
     'goal、opportunity、alternative 必须能直接给正文模型使用，禁止写出隐藏答案或预定玩家选择。每项用一句简短的中文写清，优先写能影响剧情的动作。',
   ].join('\n');
   return {system, input:JSON.stringify({story:context, settings, ...(revision ? {revision} : {})}), expectedChapters, timeline};
@@ -206,7 +207,7 @@ export function restorePrevious(state) {
 }
 
 export function stagePrompt(state) {
-  const stage = state.enabled && state.plan?.stages[state.stage];
+  const stage = state.enabled && !state.completed && state.plan?.stages[state.stage];
   if (!stage) return '';
   const boundary = forPrompt(state.plan.boundary, 60);
   return [
@@ -218,5 +219,10 @@ export function stagePrompt(state) {
     '本章分多轮展开。每轮推进一小步，尊重玩家改道，不擅自跳时间。',
     state.stage < state.plan.stages.length - 1 ? '本章只处理局部事件，整体主线留到最后一章收束。' : '收尾随角色行动和玩家选择逐步展开。',
     boundary ? '避雷：' + boundary + '。' : '',
+    ...(state.progressKey ? [
+      '本章完成条件：' + promptExcerpt(stage.doneWhen, 100),
+      '仅当正文已明确满足完成条件时，在回复末尾另起一行输出 ' + chapterMarker(state.progressKey, state.stage)
+        + '。未完成就省略。不为达标加速，不解释判定，保留原格式。',
+    ] : []),
   ].filter(Boolean).join('\n');
 }

@@ -3,6 +3,7 @@ import {applyPlan, buildRequest, defaultOutputLimit, describePlanError, getStory
 
 import {archiveScript, getLibrary, libraryScope, loadScript, writeLibrary} from './library.js';
 import {extractSentMemory} from './context-memory.js';
+import {chapterProgress, restartProgress, stripChapterMarkers} from './chapter-progress.js';
 
 const context = () => globalThis.SillyTavern?.getContext?.();
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
@@ -16,6 +17,7 @@ const eye = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke=
 
 let enabled = false, timer, mountTimer, dialog, owner, job, status = null, reveal = 'none';
 const removers = [], launchers = [];
+const registeredFormatters = new WeakSet();
 let libraryOpen = false, libraryItem = '', libraryReveal = false, libraryDelete = false;
 let requestOwner = null, memorySnapshot = null;
 
@@ -49,6 +51,11 @@ function feedback(text, error = false) {
   }
 }
 
+function chapterState(target) {
+  const state = readState(target?.metadata[metadataKey]);
+  return target ? chapterProgress(state, target.chat) : state;
+}
+
 function setPrompt(value = '') {
   context()?.setExtensionPrompt?.(promptKey, value, value ? 1 : -1, 0, false, 0);
 }
@@ -57,7 +64,19 @@ function onGeneration(type, _options, dryRun) {
   const chat = currentChat();
   const isStory = storyTypes.has(type) || type === undefined;
   if (!dryRun) requestOwner = isStory ? chat : null;
-  setPrompt(enabled && chat && isStory && !dryRun ? stagePrompt(readState(chat.metadata[metadataKey])) : '');
+  if (!enabled || !chat || !isStory || dryRun) {
+    setPrompt();
+    return;
+  }
+  let state = readState(chat.metadata[metadataKey]);
+  if (state.enabled && state.plan && !state.progressKey) {
+    try {
+      const updated = restartProgress(state);
+      save(chat, updated);
+      state = updated;
+    } catch (error) { feedback(error.message,true); }
+  }
+  setPrompt(stagePrompt(chapterProgress(state, chat.chat, type)));
 }
 
 function captureMemory(data) {
@@ -69,6 +88,12 @@ function captureMemory(data) {
 function finishStoryRequest() {
   requestOwner = null;
   setPrompt();
+  refreshChapterIndicator();
+}
+
+function historyChanged() {
+  memorySnapshot = null;
+  refreshChapterIndicator();
 }
 
 function clearStoryMemory() {
@@ -96,7 +121,7 @@ async function requestPlan(ctx, draft, payload, signal) {
 
 async function generate(revise) {
   if (job || !sameChat(owner)) return;
-  const target = owner, state = readState(target.metadata[metadataKey]);
+  const target = owner, state = chapterState(target);
   if (revise && !state.plan) return;
   const sentMemory = sameChat(memorySnapshot?.owner, target) ? memorySnapshot.summary : '';
   const story = getStoryContext(target.ctx, sentMemory);
@@ -110,8 +135,11 @@ async function generate(revise) {
   try {
     const answer = await requestPlan(target.ctx, state.draft, payload, task.controller.signal);
     if (job !== task || !sameChat(target)) return;
-    const latest = readState(target.metadata[metadataKey]);
-    const updated = applyPlan(latest, parsePlan(answer, payload.expectedChapters, payload.timeline), revise);
+    const latest = chapterState(target);
+    if (revise && (latest.stage !== state.stage || latest.progressKey !== state.progressKey)) {
+      throw Error('正文进度已变化，原主线已保留。请按新进度重新调整。');
+    }
+    const updated = restartProgress(applyPlan(latest, parsePlan(answer, payload.expectedChapters, payload.timeline), revise));
     save(target, updated);
     reveal = 'none';
     status = {text:revise ? '后续章节已调整。可以恢复上一版。' : updated.enabled ? '新主线已保存，将用于下一次正文生成。' : '大纲已保存。启用主线后，会在你下一次生成正文时生效。'};
@@ -163,12 +191,12 @@ function planPreview(plan, stage, mode) {
 }
 
 function outline(state, canArchive) {
-  const {plan, stage} = state;
+  const {plan, stage, completed} = state;
   if (!plan) return '<p class="sa-empty">还没有主线。选好模板，就可以生成大纲。</p>';
   const expanded = reveal !== 'none';
-  return `<section class="sa-plan" aria-label="当前主线">
+  return `<section class="sa-plan" aria-label="当前主线" data-chapter-progress="${stage}:${Boolean(completed)}">
     <div class="sa-plan-top">
-      <div><div class="sa-caption">当前主线${plan.timeline ? ' · ' + timelineLabel(plan.timeline) : ''}</div><strong>第 ${stage + 1} / ${plan.stages.length} 章</strong></div>
+      <div><div class="sa-caption">当前主线${plan.timeline ? ' · ' + timelineLabel(plan.timeline) : ''}</div><strong aria-live="polite">第 ${stage + 1} / ${plan.stages.length} 章${completed ? ' · 已完结' : ''}</strong></div>
       <button type="button" class="sa-icon-label" data-action="eye" aria-expanded="${expanded}">${eye}${expanded ? '收起剧透' : '查看当前章节'}</button>
     </div>
     <div class="sa-plan-copy">${planPreview(plan, stage, reveal)}</div>
@@ -176,9 +204,19 @@ function outline(state, canArchive) {
       ${reveal === 'stage' ? '<button type="button" data-action="all">查看完整大纲 · 含剧透</button>' : ''}
       ${canArchive ? '<button type="button" data-action="archive"' + (job ? ' disabled' : '') + '>收藏剧本</button>' : ''}
       <button type="button" data-action="prev" ${!stage || job ? 'disabled' : ''}>上一章</button>
-      <button type="button" data-action="next" ${job ? 'disabled' : ''}>${stage + 1 === plan.stages.length ? '结束主线' : '下一章'}</button>
+      <button type="button" data-action="next" ${job || completed ? 'disabled' : ''}>${stage + 1 === plan.stages.length ? '结束主线' : '下一章'}</button>
     </div>
   </section>`;
+}
+
+function refreshChapterIndicator() {
+  if (!dialog?.open || libraryOpen || !sameChat(owner)) return;
+  const section = dialog.querySelector('[data-chapter-progress]');
+  if (!section) return;
+  const state = chapterState(owner);
+  if (section.dataset.chapterProgress !== state.stage + ':' + Boolean(state.completed)) {
+    section.outerHTML = outline(state, libraryScope(owner.ctx));
+  }
 }
 
 function draftForm(state, ctx) {
@@ -272,7 +310,7 @@ function resetLibrary(open = false, item = '') {
 }
 
 async function libraryAction(key, id) {
-  const target = owner, state = readState(target.metadata[metadataKey]);
+  const target = owner, state = chapterState(target);
   const entries = getLibrary(target.ctx), item = entries.find(entry => entry.id === libraryItem);
   if (!libraryScope(target.ctx)) throw Error('请先打开角色或群聊。');
   if (key === 'archive') {
@@ -308,7 +346,7 @@ async function libraryAction(key, id) {
     status = {text:'收藏名称已保存。'};
   } else if (key === 'library-load' || key === 'library-resume') {
     if (job) throw Error('请先等当前生成结束，或取消生成。');
-    save(target, loadScript(state, item, key === 'library-resume'));
+    save(target, restartProgress(loadScript(state, item, key === 'library-resume')));
     setPrompt();
     resetLibrary();
     reveal = 'none';
@@ -320,7 +358,7 @@ async function libraryAction(key, id) {
 
 function render() {
   if (!dialog) return;
-  const chat = currentChat(), state = readState(chat?.metadata[metadataKey]);
+  const chat = currentChat(), state = chapterState(chat);
   const body = dialog.querySelector('.sa-body'), scroll = body.scrollTop;
   const open = [...body.querySelectorAll('.sa-controls')].map(element => element.open);
   const toggle = dialog.querySelector('[data-action="toggle"]');
@@ -415,17 +453,18 @@ async function action(key, scriptId) {
   if (key === 'reset') {
     save(owner, {...state,draft:{...state.draft,values:templateValues(state.draft.template)}});
   } else if (key === 'restore') {
-    save(owner, restorePrevious(state));
+    save(owner, restartProgress(restorePrevious(state)));
     reveal = 'none';
     status = {text:'已恢复上一版大纲。'};
   } else if (key === 'prev' || key === 'next') {
-    const next = state.stage + (key === 'next' ? 1 : -1);
+    const current = chapterProgress(state, owner.chat);
+    const next = current.stage + (key === 'next' ? 1 : -1);
     if (next >= state.plan.stages.length) {
-      save(owner, {...state,enabled:false});
+      save(owner, restartProgress({...state,stage:current.stage,enabled:false}));
       setPrompt();
       status = {text:'主线已结束。大纲仍可查看。'};
     } else if (next >= 0) {
-      save(owner, {...state,stage:next});
+      save(owner, restartProgress({...state,stage:next}));
       status = {text:'已切换章节，下次生成正文时生效。'};
     }
   }
@@ -591,6 +630,12 @@ export function enable() {
       ctx.eventSource.on(id, listener);
       removers.push(() => ctx.eventSource.removeListener?.(id, listener));
     }
+    const formatter = ctx.messageFormatter;
+    if (formatter?.addHook && formatter.stage?.BEFORE_REGEX && !registeredFormatters.has(formatter)) {
+      formatter.addHook((text, meta) => meta.isUser || meta.isSystem || meta.isReasoning ? text : stripChapterMarkers(text),
+        {stage:formatter.stage.BEFORE_REGEX, order:0});
+      registeredFormatters.add(formatter);
+    }
     listen('GENERATION_AFTER_COMMANDS', onGeneration);
     listen('CHAT_COMPLETION_SETTINGS_READY', data => {
       if (storyTypes.has(data?.type) && Array.isArray(data.messages)) captureMemory(data);
@@ -600,9 +645,10 @@ export function enable() {
     });
     listen('GENERATION_ENDED', finishStoryRequest);
     listen('GENERATION_STOPPED', finishStoryRequest);
-    listen('MESSAGE_EDITED', clearStoryMemory);
-    listen('MESSAGE_DELETED', clearStoryMemory);
-    listen('MESSAGE_SWIPED', clearStoryMemory);
+    listen('MESSAGE_RECEIVED', refreshChapterIndicator);
+    listen('MESSAGE_EDITED', historyChanged);
+    listen('MESSAGE_DELETED', historyChanged);
+    listen('MESSAGE_SWIPED', historyChanged);
     listen('MAIN_API_CHANGED', clearStoryMemory);
     listen('CHAT_CHANGED', chatChanged);
     listen('APP_READY', mountLaunchers);
