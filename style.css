@@ -161,6 +161,17 @@
   background: var(--sa-field) !important;
   color: var(--sa-ink) !important;
 }
+#story-assistant-dialog select[name="template"] optgroup {
+  color: var(--sa-accent) !important;
+  -webkit-text-fill-color: var(--sa-accent) !important;
+  font-size: 13px;
+  font-weight: 650;
+}
+#story-assistant-dialog select[name="template"] option {
+  -webkit-text-fill-color: var(--sa-ink) !important;
+  font-size: 15px;
+  font-weight: 400;
+}
 .sa-dialog .sa-field textarea { resize: vertical; }
 #story-assistant-dialog .sa-field :is(input,textarea)::placeholder {
   color: var(--sa-muted) !important;
