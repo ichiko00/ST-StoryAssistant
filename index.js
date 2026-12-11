@@ -1,4 +1,4 @@
-import {dimensions, sceneIdeas, templates, templateById, templateValues} from './templates.js';
+import {dimensions, sceneIdeas, templateById, templateGroups, templateValues} from './templates.js';
 import {applyPlan, buildRequest, defaultOutputLimit, describePlanError, getStoryContext, metadataKey, outputLimits, parsePlan, promptKey, readState, restorePrevious, stagePrompt, storyTypes, timelineLabel, timelines} from './story.js';
 
 import {archiveScript, getLibrary, libraryScope, loadScript, writeLibrary} from './library.js';
@@ -278,10 +278,14 @@ function refreshChapterIndicator() {
 
 function draftForm(state) {
   const draft = state.draft, [, , premise] = templateById(draft.template);
+  const templateOptions = templateGroups.map(([group, entries]) => {
+    const options = entries.map(([id,label]) => `<option value="${id}" ${id === draft.template ? 'selected' : ''}>${label}</option>`).join('');
+    return group ? `<optgroup label="${group}">${options}</optgroup>` : options;
+  }).join('');
   const fields = [['must','必有桥段',240],['avoid','避雷',240],['ending','结局偏好',120]];
   return `<form class="sa-form"><fieldset ${job ? 'disabled' : ''}>
     <label class="sa-field"><span>剧情模板</span>
-      <select name="template">${templates.map(([id,label]) => `<option value="${id}" ${id === draft.template ? 'selected' : ''}>${label}</option>`).join('')}</select>
+      <select name="template">${templateOptions}</select>
     </label>
     <p class="sa-hint">${premise}</p>
     <details class="sa-controls">

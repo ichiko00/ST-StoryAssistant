@@ -1,6 +1,6 @@
 {
   "display_name": "剧本管家",
-  "version": "0.1.17",
+  "version": "0.1.18",
   "js": "index.js",
   "css": "style.css",
   "loading_order": 60,

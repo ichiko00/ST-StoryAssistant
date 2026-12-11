@@ -157,7 +157,7 @@
   --sa-field: var(--sa-disabled-surface);
   --sa-ink: var(--sa-disabled-ink);
 }
-#story-assistant-dialog select option {
+#story-assistant-dialog select :is(option,optgroup) {
   background: var(--sa-field) !important;
   color: var(--sa-ink) !important;
 }
