@@ -7,6 +7,11 @@ import {chapterProgress, replyHash, replySource, restartProgress, stripChapterMa
 import {chapterCheckMessages, readChapterDecision} from './chapter-check.js';
 import {apiCompletion, apiPreset} from './openai-api.js';
 import {mountApiSettings} from './api-settings.js';
+import {attachWindow} from './floating.js';
+import {createEditor, mountEditor, saveEditedPlan} from './editor.js';
+import {captureActivated, estimateTokens, loadSelected} from './materials.js';
+import {mountReferences} from './reference-panel.js';
+import {buildRefinement, mountRefinement} from './refinement.js';
 
 const context = () => globalThis.SillyTavern?.getContext?.();
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
@@ -24,6 +29,9 @@ const registeredFormatters = new WeakSet();
 let libraryOpen = false, libraryItem = '', libraryReveal = false, libraryDelete = false;
 let requestOwner = null, memorySnapshot = null, chapterTurn = null, closeApiView = null;
 const chapterChecks = new Set();
+let floating, editorView, worldSnapshot, refreshReferences;
+let generatorOpen = false;
+const suspendedDrafts = new Map();
 
 function currentChat() {
   const ctx = context(), id = ctx?.getCurrentChatId?.() ?? ctx?.chatId;
@@ -48,7 +56,7 @@ function save(target, state) {
 
 function feedback(text, error = false) {
   status = {text, error};
-  const node = dialog?.querySelector('.sa-status');
+  const node = dialog?.querySelector('.sa-footer .sa-status');
   if (node) {
     node.textContent = text;
     node.classList.toggle('sa-error', error);
@@ -72,6 +80,7 @@ function onGeneration(type, _options, dryRun) {
     setPrompt();
     return;
   }
+  worldSnapshot = {owner:chat,entries:[]};
   let state = readState(chat.metadata[metadataKey]);
   if (state.enabled && state.plan && !state.progressKey) {
     try {
@@ -98,7 +107,12 @@ function captureMemory(data) {
   memorySnapshot = {owner:now, summary:extractSentMemory(data, now.ctx.extensionPrompts)};
 }
 
+function activeEntries(target) {
+  return sameChat(worldSnapshot?.owner,target) ? worldSnapshot.entries : [];
+}
+
 function finishStoryRequest() {
+  if (requestOwner && sameChat(requestOwner)) refreshReferences?.(activeEntries(requestOwner).length);
   requestOwner = null;
   setPrompt();
   refreshChapterIndicator();
@@ -147,11 +161,14 @@ async function checkStoryReply(floor) {
 
 function historyChanged() {
   memorySnapshot = null;
+  worldSnapshot = null;
+  refreshReferences?.(0);
   refreshChapterIndicator();
 }
 
 function clearStoryMemory() {
   requestOwner = null;
+  worldSnapshot = null;
   memorySnapshot = null;
 }
 
@@ -176,20 +193,41 @@ async function requestPlan(ctx, draft, payload, signal) {
   return ctx.generateRaw({prompt:payload.input, systemPrompt:payload.system, responseLength:draft.outputLimit, trimNames:false, signal});
 }
 
+async function referenceStory(target, state, signal, previewBooks) {
+  const sentMemory = sameChat(memorySnapshot?.owner, target) ? memorySnapshot.summary : '';
+  const sources = state.draft.references;
+  const manual = await loadSelected(target.ctx,sources.selected,signal,previewBooks);
+  if (!sameChat(target) || signal?.aborted) throw Error('本次读取已取消。');
+  return getStoryContext(context(),sentMemory,sources,manual,activeEntries(target));
+}
+
+async function preparePlan(target, state, revise, signal, previewBooks) {
+  const story = await referenceStory(target,state,signal,previewBooks);
+  const sentMemory = sameChat(memorySnapshot?.owner,target) && memorySnapshot.summary;
+  const payload = buildRequest(story,state.draft,revise ? state : null);
+  const info = [
+    (story.description || story.personality || story.scenario) && '角色卡',
+    story.persona && '我的人设',
+    story.summary && (sentMemory ? '正文记忆' : '聊天摘要'),
+    story.opening && '开场白',
+    story.recent.length && '近期正文 ' + story.recent.length + ' 条',
+    story.worldInfo?.length && '世界书 ' + story.worldInfo.length + ' 条',
+  ].filter(Boolean).join('、');
+  return {payload,info:info || '基础信息',tokens:estimateTokens(payload.system + payload.input)};
+}
+
 async function generate(revise) {
   if (job || !sameChat(owner)) return;
   const target = owner, state = chapterState(target);
   if (revise && !state.plan) return;
-  const sentMemory = sameChat(memorySnapshot?.owner, target) ? memorySnapshot.summary : '';
-  const story = getStoryContext(target.ctx, sentMemory);
-  const payload = buildRequest(story, state.draft, revise ? state : null);
-  const task = {controller:new AbortController(), target};
+  const task = {controller:new AbortController(),target};
   job = task;
-  const contextNote = story.recent.length ? '近期正文 ' + story.recent.length + ' 条' : story.opening ? '开场白' : '角色设定';
-  const inputLength = payload.system.length + payload.input.length;
-  status = {text:(revise ? '正在调整后续章节' : '正在生成隐藏大纲') + '… 已读取：' + contextNote + (story.summary ? (sentMemory ? '、正文已发送的记忆' : '、本聊天保存的摘要') : '') + '。请求约 ' + inputLength + ' 字符。'};
+  status = {text:'正在整理剧情参考资料…'};
   render();
   try {
+    const {payload,info,tokens} = await preparePlan(target,state,revise,task.controller.signal);
+    if (job !== task || !sameChat(target)) return;
+    feedback((revise ? '正在调整后续章节' : '正在生成隐藏大纲') + '… ' + info + '，输入约 ' + tokens + ' Tokens。');
     const answer = await requestPlan(target.ctx, state.draft, payload, task.controller.signal);
     if (job !== task || !sameChat(target)) return;
     const latest = chapterState(target);
@@ -198,6 +236,8 @@ async function generate(revise) {
     }
     const updated = restartProgress(applyPlan(latest, parsePlan(answer, payload.expectedChapters, payload.timeline), revise));
     save(target, updated);
+    cancelChapterChecks();
+    generatorOpen = false;
     reveal = 'none';
     status = {text:revise ? '后续章节已调整。可以恢复上一版。' : updated.enabled ? '新主线已保存，将用于下一次正文生成。' : '大纲已保存。启用主线后，会在你下一次生成正文时生效。'};
   } catch (error) {
@@ -207,7 +247,10 @@ async function generate(revise) {
   } finally {
     if (job === task) {
       job = null;
-      if (dialog?.open && sameChat(target)) render();
+      if (dialog?.open && sameChat(target)) {
+        render();
+        if (!status?.error) dialog.querySelector('.sa-body').scrollTop = 0;
+      }
     }
   }
 }
@@ -249,25 +292,32 @@ function planPreview(plan, stage, mode) {
 
 function outline(state, canArchive) {
   const {plan, stage, completed} = state;
-  if (!plan) return '<p class="sa-empty">还没有主线。选好模板，就可以生成大纲。</p>';
+  if (!plan) return '';
   const expanded = reveal !== 'none';
   return `<section class="sa-plan" aria-label="当前主线" data-chapter-progress="${stage}:${Boolean(completed)}">
     <div class="sa-plan-top">
       <div><div class="sa-caption">当前主线${plan.timeline ? ' · ' + timelineLabel(plan.timeline) : ''}</div><strong aria-live="polite">第 ${stage + 1} / ${plan.stages.length} 章${completed ? ' · 已完结' : ''}</strong></div>
-      <button type="button" class="sa-icon-label" data-action="eye" aria-expanded="${expanded}">${eye}${expanded ? '收起剧透' : '查看当前章节'}</button>
+      <div class="sa-row sa-plan-tools">
+        <button type="button" class="sa-icon-label" data-action="eye" aria-expanded="${expanded}">${eye}${expanded ? '收起剧透' : '查看本章'}</button>
+        <button type="button" data-action="refine" ${job ? 'disabled' : ''}>AI 精修</button>
+      </div>
     </div>
-    <div class="sa-plan-copy">${planPreview(plan, stage, reveal)}</div>
-    <div class="sa-row">
-      ${reveal === 'stage' ? '<button type="button" data-action="all">查看完整大纲 · 含剧透</button>' : ''}
-      ${canArchive ? '<button type="button" data-action="archive"' + (job ? ' disabled' : '') + '>收藏剧本</button>' : ''}
+    <div class="sa-progress-track" aria-hidden="true">${plan.stages.map((_,i) => `<i class="${i < stage || completed ? 'done' : i === stage ? 'current' : ''}"></i>`).join('')}</div>
+    ${expanded ? `<div class="sa-row sa-revealed">
+        <button type="button" class="sa-primary" data-action="edit" ${job ? 'disabled' : ''}>编辑本章</button>
+        ${reveal === 'stage' ? '<button type="button" data-action="all">完整大纲 · 含剧透</button>' : ''}
+      </div>
+      <div class="sa-plan-copy">${planPreview(plan, stage, reveal)}</div>` : ''}
+    <div class="sa-plan-nav">
       <button type="button" data-action="prev" ${!stage || job ? 'disabled' : ''}>上一章</button>
-      <button type="button" data-action="next" ${job || completed ? 'disabled' : ''}>${stage + 1 === plan.stages.length ? '结束主线' : '下一章'}</button>
+      ${canArchive ? '<button type="button" data-action="archive"' + (job ? ' disabled' : '') + '>收藏剧本</button>' : ''}
+      <button type="button" data-action="next" ${job || completed ? 'disabled' : ''}>${completed ? '已完结' : stage + 1 === plan.stages.length ? '结束主线' : '下一章'}</button>
     </div>
   </section>`;
 }
 
 function refreshChapterIndicator() {
-  if (!dialog?.open || libraryOpen || closeApiView || !sameChat(owner)) return;
+  if (!dialog?.open || libraryOpen || closeApiView || editorView || !sameChat(owner)) return;
   const section = dialog.querySelector('[data-chapter-progress]');
   if (!section) return;
   const state = chapterState(owner);
@@ -288,6 +338,9 @@ function draftForm(state) {
       <select name="template">${templateOptions}</select>
     </label>
     <p class="sa-hint">${premise}</p>
+    <label class="sa-field"><span>剧情要求 <small>选填</small></span>
+      <textarea name="request" rows="2" maxlength="900" placeholder="例如：保留职场线，让他先心动，结局留白。">${escape(draft.request)}</textarea>
+    </label>
     <details class="sa-controls">
       <summary>细调剧情</summary>
       <label class="sa-field sa-timeline"><span>剧本时间跨度</span>
@@ -312,16 +365,16 @@ function draftForm(state) {
             <label class="sa-scene"><input type="checkbox" name="scenes" value="${id}" ${kind === 'adult' ? 'data-adult-scene' : ''} ${draft.scenes.includes(id) ? 'checked' : ''}><span>${label}</span></label>`).join('')}</div>
         </div>`).join('')}
     </details>
-    <label class="sa-field"><span>剧情要求 <small>选填</small></span>
-      <textarea name="request" rows="3" maxlength="900" placeholder="例如：保留职场线，让他先心动，结局留白。">${escape(draft.request)}</textarea>
-    </label>
     <details class="sa-controls">
       <summary>必有、避雷与结局</summary>
       <div class="sa-extra">${fields.map(([id,label,max]) => `<label class="sa-field"><span>${label}</span><input type="text" name="${id}" maxlength="${max}" value="${escape(draft[id])}"></label>`).join('')}</div>
     </details>
-    <label class="sa-field"><span>大纲输出上限 <small>Token，含思考</small></span>
+    <details class="sa-controls sa-references"></details>
+    <details class="sa-controls sa-output"><summary>大纲输出上限 <small>${draft.outputLimit} Tokens</small></summary>
+    <label class="sa-field"><span>输出额度 <small>Token，含思考</small></span>
       <select name="outputLimit">${outputLimits.map(limit => `<option value="${limit}" ${limit === draft.outputLimit ? 'selected' : ''}>${limit}${limit === defaultOutputLimit ? '（默认）' : ''}</option>`).join('')}</select>
     </label>
+    </details>
   </fieldset></form>`;
 }
 
@@ -403,6 +456,7 @@ async function libraryAction(key, id) {
     if (job) throw Error('请先等当前生成结束，或取消生成。');
     save(target, restartProgress(loadScript(state, item, key === 'library-resume')));
     setPrompt();
+    cancelChapterChecks();
     resetLibrary();
     reveal = 'none';
     status = {text:state.plan ? '已载入收藏并保持关闭。原主线可通过「恢复上一版」找回。'
@@ -419,29 +473,59 @@ function render() {
   const toggle = dialog.querySelector('[data-action="toggle"]');
   toggle.disabled = !chat;
   toggle.setAttribute('aria-checked', String(state.enabled));
-  toggle.textContent = !chat ? '未打开聊天' : !state.enabled ? '已关闭' : state.plan ? '已启用' : '已启用 · 待生成';
-  if (closeApiView) return;
+  toggle.textContent = !chat ? '未打开聊天' : state.enabled ? '已启用' : '启用主线';
+  dialog.querySelector('.sa-header p').textContent = !chat ? '等待打开聊天' : state.enabled && !state.plan ? '已启用 · 待创建' : '跟随当前聊天保存';
+  if (closeApiView || editorView) return;
+  refreshReferences = null;
   const scope = chat && libraryScope(chat.ctx);
   if (scope && libraryOpen) {
     body.innerHTML = libraryPanel(chat);
   } else {
-    const library = scope ? '<button type="button" data-action="library-open">剧本库</button>' : '';
+    const library = scope ? `<button type="button" data-action="library-open" ${job ? 'disabled' : ''}>剧本库</button>` : '';
     const api = '<button type="button" data-action="api-settings"' + (job ? ' disabled' : '') + '>管理 API</button>';
-    const content = chat ? outline(state, scope) + draftForm(state)
-      : '<p class="sa-empty">先打开一个角色或群聊，主线会跟随当前聊天保存。</p>';
-    body.innerHTML = '<div class="sa-library-top">' + library + api + '</div>' + content;
+    const resume = chat && suspendedDrafts.has(draftKey(chat));
+    const write = chat ? `<button type="button" data-action="write" ${job ? 'disabled' : ''}>${resume ? '继续编辑' : '手写剧本'}</button>` : '';
+    const toolbar = `<nav class="sa-library-top sa-home-nav">${write}${library}${api}</nav>`;
+    const planning = state.plan
+      ? `<details class="sa-generator" ${generatorOpen || job ? 'open' : ''}><summary>用 AI 调整或重新生成</summary>${draftForm(state)}</details>`
+      : `<div class="sa-start"><h3>设计一条主线</h3><p>选个模板生成隐藏大纲，或点「手写剧本」自己写。</p></div>${draftForm(state)}`;
+    const restore = state.previous ? '<button type="button" class="sa-restore" data-action="restore"' + (job ? ' disabled' : '') + '>恢复上一版</button>' : '';
+    body.innerHTML = toolbar + (chat ? outline(state,scope) + planning + restore
+      : '<p class="sa-empty">打开一段聊天，就能创建主线。</p>');
+    if (chat) {
+      const controls = body.querySelector('.sa-generator');
+      controls?.addEventListener('toggle',() => {
+        if (!controls.isConnected) return;
+        generatorOpen = controls.open;
+        if (!job) dialog.querySelector('.sa-actions').hidden = !controls.open;
+      });
+      refreshReferences = mountReferences(body.querySelector('.sa-references'),{
+        ctx:chat.ctx,initial:state.draft.references,activeCount:activeEntries(chat).length,
+        save(references) {
+          const live = readState(chat.metadata[metadataKey]);
+          save(chat,{...live,draft:{...live.draft,references}});
+        },
+        async estimate(references,previewBooks) {
+          const latest = chapterState(chat);
+          latest.draft.references = references;
+          const {tokens,info} = await preparePlan(chat,latest,false,undefined,previewBooks);
+          return '生成大纲预计输入约 ' + tokens + ' Tokens（含提示词）。已读取' + info + '。';
+        },
+      });
+    }
   }
   [...body.querySelectorAll('.sa-form .sa-controls')].forEach((element,i) => {element.open = Boolean(open[i]);});
   body.scrollTop = scroll;
   const statusNode = dialog.querySelector('.sa-status');
   statusNode.textContent = status?.text || (chat && libraryOpen ? '收藏、查看和使用剧本都不会调用模型。' : '');
   statusNode.classList.toggle('sa-error', Boolean(status?.error));
+  dialog.querySelector('.sa-actions').hidden = Boolean(!job && state.plan && !generatorOpen);
   dialog.querySelector('.sa-actions').innerHTML = !chat ? '' : job
     ? '<button type="button" data-action="cancel">取消本次生成</button>'
     : libraryOpen ? ''
     : `<button type="button" class="${state.plan ? '' : 'sa-primary'}" data-action="generate">${state.plan ? '重新生成主线' : '生成主线'}</button>
       ${state.plan ? '<button type="button" class="sa-primary" data-action="revise">顺着现状调整</button>' : ''}
-      ${state.previous ? '<button type="button" data-action="restore">恢复上一版</button>' : ''}`;
+    `;
 }
 
 function paintTheme() {
@@ -467,6 +551,7 @@ function showApiView() {
   if (job || closeApiView) return;
   const form = dialog.querySelector('.sa-form');
   if (form) saveDraft(form);
+  refreshReferences = null;
   const body = dialog.querySelector('.sa-body');
   dialog.querySelector('.sa-footer').hidden = true;
   const target = sameChat(owner) ? owner : null;
@@ -497,6 +582,77 @@ function resetApiView() {
   if (footer) footer.hidden = false;
 }
 
+function draftKey(target) {
+  return JSON.stringify([libraryScope(target.ctx),target.id]);
+}
+
+function stopEditor() {
+  editorView?.destroy();
+  editorView = null;
+  if (dialog) dialog.querySelector('[data-action="toggle"]').hidden = false;
+}
+
+function openEditor(mode) {
+  const target = owner, live = chapterState(target);
+  const key = draftKey(target);
+  refreshReferences = null;
+  dialog.querySelector('[data-action="toggle"]').hidden = true;
+  dialog.querySelector('.sa-actions').hidden = false;
+  const back = (text = '') => {
+    stopEditor();
+    status = text ? {text} : null;
+    reveal = 'none';
+    generatorOpen = false;
+    render();
+    dialog.querySelector('.sa-body').scrollTop = 0;
+  };
+  function commit(editor) {
+    const raw = readState(target.metadata[metadataKey]);
+    const next = saveEditedPlan(editor,raw,target.chat);
+    if (next === raw) return back();
+    save(target,next);
+    cancelChapterChecks();
+    setPrompt();
+    back(next.enabled ? '已保存，下次生成正文时生效。' : '剧本已保存。点右上角「启用主线」开始使用。');
+  }
+  if (mode === 'refine') {
+    function checkProgress() {
+      if (!sameChat(target)) throw Error('聊天已切换，请重新打开精修。');
+      const now = chapterState(target);
+      if (now.progressKey !== live.progressKey || now.stage !== live.stage || now.completed !== live.completed
+        || JSON.stringify(now.plan) !== JSON.stringify(live.plan)) {
+        throw Error('主线或章节进度已变化。请返回主线重新精修。');
+      }
+    }
+    editorView = mountRefinement(dialog,live,{
+      back,
+      async request(scope,instruction,signal) {
+        checkProgress();
+        const story = await referenceStory(target,live,signal);
+        checkProgress();
+        if (signal.aborted) throw signal.reason;
+        const payload = buildRefinement(live,scope,instruction,story);
+        const answer = await requestPlan(target.ctx,live.draft,payload,signal);
+        checkProgress();
+        return answer;
+      },
+      apply(plan) {
+        checkProgress();
+        const editor = createEditor(live,false);
+        editor.plan = plan;
+        commit(editor);
+      },
+    });
+    return;
+  }
+  const editor = suspendedDrafts.get(key) || createEditor(live,mode === 'write');
+  suspendedDrafts.delete(key);
+  const view = mountEditor(dialog,editor,{back,save:() => commit(editor)});
+  editorView = {...view,suspend() {
+    if (JSON.stringify(editor.plan) !== editor.original) suspendedDrafts.set(key,editor);
+  }};
+}
+
 async function action(key, scriptId) {
   if (key === 'theme') {
     themePreference = dialog.dataset.theme === 'dark' ? 'light' : 'dark';
@@ -504,7 +660,11 @@ async function action(key, scriptId) {
     paintTheme();
     return;
   }
-  if (key === 'close') { dialog.close(); return; }
+  if (key === 'close') {
+    if (editorView?.close) editorView.close();
+    else dialog.close();
+    return;
+  }
   if (key === 'api-settings') { showApiView(); return; }
   if (key === 'eye' || key === 'all') {
     reveal = key === 'all' ? 'all' : reveal === 'none' ? 'stage' : 'none';
@@ -530,7 +690,7 @@ async function action(key, scriptId) {
     if (!job) {
       const text = state.enabled ? '已关闭。已有大纲仍保存在当前聊天。'
         : state.plan ? '已启用。从下一次正文生成开始生效。'
-        : '已启用。点击「生成主线」后，才会跟随正文。';
+        : '已启用，创建剧本后即可跟随正文。';
       status = {text};
     }
     render();
@@ -540,6 +700,10 @@ async function action(key, scriptId) {
   const form = dialog.querySelector('.sa-form');
   if (form) saveDraft(form);
   const state = readState(owner.metadata[metadataKey]);
+  if (key === 'write' || key === 'edit' || key === 'refine') {
+    openEditor(key);
+    return;
+  }
   if (key === 'generate' || key === 'revise') {
     generate(key === 'revise');
     return;
@@ -547,7 +711,9 @@ async function action(key, scriptId) {
   if (key === 'reset') {
     save(owner, {...state,draft:{...state.draft,values:templateValues(state.draft.template)}});
   } else if (key === 'restore') {
-    save(owner, restartProgress(restorePrevious(state)));
+    const restored = restorePrevious(state);
+    cancelChapterChecks();
+    save(owner, restored.progressKey ? restored : restartProgress(restored));
     reveal = 'none';
     status = {text:'已恢复上一版大纲。'};
   } else if (key === 'prev' || key === 'next') {
@@ -580,30 +746,15 @@ function openDialog() {
     <div class="sa-body"></div>
     <footer class="sa-footer"><p class="sa-status" role="status" aria-live="polite"></p><div class="sa-actions"></div></footer>`;
     const panel = dialog;
-    let backdropPress = null;
-    function isBackdrop(event) {
-      if (event.target !== panel) return false;
-      const {left, right, top, bottom} = panel.getBoundingClientRect();
-      return event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom;
-    }
-    panel.addEventListener('pointerdown', event => {
-      backdropPress = event.button === 0 && isBackdrop(event)
-        ? {id:event.pointerId, x:event.clientX, y:event.clientY, tapped:false}
-        : null;
-    });
-    panel.addEventListener('pointerup', event => {
-      if (!backdropPress || backdropPress.id !== event.pointerId) return;
-      const distance = Math.hypot(event.clientX - backdropPress.x, event.clientY - backdropPress.y);
-      backdropPress.tapped = isBackdrop(event) && distance <= 8;
-    });
-    panel.addEventListener('pointercancel', () => { backdropPress = null; });
-    panel.addEventListener('click', event => {
-      const dismiss = backdropPress?.tapped && isBackdrop(event);
-      backdropPress = null;
-      if (dismiss) {
-        panel.close();
-        return;
+    panel.addEventListener('keydown',event => {
+      if (event.key === 'Escape' && !event.isComposing) {
+        event.stopPropagation();
+        event.preventDefault();
+        if (editorView?.close) editorView.close();
+        else panel.close();
       }
+    });
+    panel.addEventListener('click', event => {
       const control = event.target.closest('[data-action]');
       if (control?.dataset.action) {
         action(control.dataset.action, control.dataset.script).catch(error => feedback(error.message, true));
@@ -616,7 +767,7 @@ function openDialog() {
     });
     dialog.addEventListener('change', event => {
       const form = event.target.form;
-      if (!form?.classList.contains('sa-form') || !sameChat(owner)) return;
+      if (!form?.classList.contains('sa-form') || !sameChat(owner) || event.target.closest('.sa-references')) return;
       try {
         if (event.target.name === 'template') {
           const state = readState(owner.metadata[metadataKey]), draft = draftFromForm(form);
@@ -631,12 +782,19 @@ function openDialog() {
             feedback('NSFW 占比已调到 3，可在「细调剧情」调整。');
           }
           saveDraft(form);
+          if (event.target.name === 'outputLimit') {
+            form.querySelector('.sa-output small').textContent = event.target.value + ' Tokens';
+          }
+          refreshReferences?.(activeEntries(owner).length);
         }
       } catch (error) { feedback(error.message,true); }
     });
     panel.addEventListener('close', () => {
       if (panel.open || panel !== dialog) return;
-      backdropPress = null;
+      refreshReferences = null;
+      generatorOpen = false;
+      editorView?.suspend?.();
+      stopEditor();
       const form = panel.querySelector('.sa-form');
       try {
         if (form) saveDraft(form);
@@ -647,16 +805,21 @@ function openDialog() {
       panel.querySelector('.sa-body').replaceChildren();
     });
     document.body.append(dialog);
+    floating = attachWindow(dialog);
   }
-  if (dialog.open) return;
+  if (dialog.open) { floating.show(); return; }
   owner = currentChat();
   reveal = 'none';
   paintTheme();
   render();
-  dialog.showModal();
+  floating.show();
 }
 
 function chatChanged() {
+  editorView?.suspend?.();
+  stopEditor();
+  refreshReferences = null;
+  generatorOpen = false;
   clearStoryMemory();
   cancelChapterChecks();
   resetApiView();
@@ -667,7 +830,10 @@ function chatChanged() {
   status = null;
   reveal = 'none';
   mountLaunchers();
-  if (dialog?.open) render();
+  if (dialog?.open) {
+    dialog.querySelector('.sa-body').replaceChildren();
+    render();
+  }
 }
 
 function mountLaunchers() {
@@ -734,6 +900,9 @@ export function enable() {
       registeredFormatters.add(formatter);
     }
     listen('GENERATION_AFTER_COMMANDS', onGeneration);
+    listen('WORLD_INFO_ACTIVATED', entries => {
+      if (sameChat(requestOwner)) worldSnapshot = {owner:requestOwner,entries:captureActivated(entries)};
+    });
     listen('CHAT_COMPLETION_SETTINGS_READY', data => {
       if (storyTypes.has(data?.type) && Array.isArray(data.messages)) captureMemory(data);
     });
@@ -772,6 +941,12 @@ export function enable() {
 
 export function disable() {
   enabled = false;
+  stopEditor();
+  suspendedDrafts.clear();
+  refreshReferences = null;
+  generatorOpen = false;
+  floating?.destroy();
+  floating = null;
   clearStoryMemory();
   cancelChapterChecks();
   resetApiView();
