@@ -1,7 +1,7 @@
 #story-assistant-wand { cursor: pointer; }
 .sa-settings-entry { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .sa-settings-entry .menu_button { margin: 0; min-height: 34px; padding-inline: 12px; }
-.sa-dialog {
+#story-assistant-dialog {
   --sa-paper: #fffcf7;
   --sa-card: #f8eef1;
   --sa-field: #fffefa;
@@ -18,12 +18,17 @@
   --sa-error: #a33342;
   color-scheme: light;
   box-sizing: border-box;
-  position: fixed;
-  inset: auto;
+  position: fixed !important;
+  inset: var(--sa-top, 0px) auto auto var(--sa-left, 0px) !important;
+  transform: none !important;
+  translate: none !important;
+  scale: none !important;
+  transition: none !important;
+  animation: none !important;
   z-index: 10050;
-  inline-size: min(420px, calc(100vw - 24px));
+  inline-size: min(420px, calc(var(--sa-view-width, 100vw) - 24px));
   max-block-size: min(740px, calc(var(--sa-view-height, 100dvh) - 32px));
-  margin: 0;
+  margin: 0 !important;
   padding: 0;
   border: 1px solid var(--sa-line);
   border-radius: 21px;
@@ -36,7 +41,9 @@
   font-size: 15px;
   line-height: 1.48;
 }
-#story-assistant-dialog[open] { display: flex; flex-direction: column; }
+#story-assistant-dialog[hidden] { display: none !important; }
+#story-assistant-dialog:not([hidden]) { display: flex; flex-direction: column; }
+#story-assistant-dialog::backdrop { pointer-events: none; background: transparent; }
 #story-assistant-dialog :is(button,summary) { -webkit-tap-highlight-color: transparent; }
 
 /* Keep the window readable even when the host overrides native form colors. */
@@ -356,7 +363,7 @@
 .sa-reference-body [data-estimate] { color: var(--sa-accent); }
 @media (max-width: 600px) {
   #story-assistant-dialog {
-    inline-size: calc(100vw - 12px);
+    inline-size: calc(var(--sa-view-width, 100vw) - 12px);
     max-block-size: min(65dvh, calc(var(--sa-view-height, 100dvh) - 12px));
     max-block-size: clamp(min(340px, var(--sa-view-height, 100dvh) - 12px), 65dvh, var(--sa-view-height, 100dvh) - 12px);
     border-radius: 17px;
@@ -375,7 +382,7 @@
   .sa-header p { display: none; }
   .sa-dialog .sa-home-nav button { padding-inline: 8px; }
 }
-.sa-dialog[data-theme="dark"] {
+#story-assistant-dialog[data-theme="dark"] {
   --sa-paper: #28212a;
   --sa-card: #362a37;
   --sa-field: #302731;

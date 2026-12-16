@@ -8,6 +8,12 @@ export function attachWindow(panel) {
   const clamp = n => Math.min(1, Math.max(0,n));
   let drag;
 
+  // A native dialog.show() can scroll the host to its first button before we
+  // get a chance to position it. A manual popover also escapes body transforms.
+  const topLayer = typeof panel.showPopover === 'function';
+  if (topLayer) panel.popover = 'manual';
+  (topLayer ? document.body : document.documentElement).append(panel);
+
   function positionKey() {
     return 'storyAssistant.panel' + (mobile.matches ? '.mobile' : '.desktop');
   }
@@ -15,10 +21,11 @@ export function attachWindow(panel) {
   function bounds() {
     const w = viewport?.width ?? innerWidth, h = viewport?.height ?? innerHeight;
     const gap = mobile.matches ? 6 : 12;
+    const rect = panel.getBoundingClientRect();
     return {
       left:(viewport?.offsetLeft || 0) + gap, top:(viewport?.offsetTop || 0) + gap,
-      width:Math.max(0, w - panel.offsetWidth - 2 * gap),
-      height:Math.max(0, h - panel.offsetHeight - 2 * gap),
+      width:Math.max(0, w - rect.width - 2 * gap),
+      height:Math.max(0, h - rect.height - 2 * gap),
     };
   }
 
@@ -31,15 +38,17 @@ export function attachWindow(panel) {
     if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) {
       point = mobile.matches ? {x:0.5,y:1} : {x:1,y:0.5};
     }
-    panel.style.left = Math.round(box.left + clamp(point.x) * box.width) + 'px';
-    panel.style.top = Math.round(box.top + clamp(point.y) * box.height) + 'px';
+    const zoom = panel.currentCSSZoom || 1;
+    panel.style.setProperty('--sa-left', Math.round(box.left + clamp(point.x) * box.width) / zoom + 'px');
+    panel.style.setProperty('--sa-top', Math.round(box.top + clamp(point.y) * box.height) / zoom + 'px');
   }
 
   function layout() {
-    if (!panel.open) return;
-    const height = viewport?.height ?? innerHeight;
-    panel.style.setProperty('--sa-view-height', height + 'px');
-    place();
+    if (panel.hidden) return;
+    const zoom = panel.currentCSSZoom || 1;
+    panel.style.setProperty('--sa-view-width', (viewport?.width ?? innerWidth) / zoom + 'px');
+    panel.style.setProperty('--sa-view-height', (viewport?.height ?? innerHeight) / zoom + 'px');
+    place(drag?.point);
   }
 
   handle.addEventListener('pointerdown', event => {
@@ -67,18 +76,25 @@ export function attachWindow(panel) {
     drag = null;
   },options);
 
-  const observer = new ResizeObserver(() => {
-    if (!drag && panel.open) place();
-  });
+  const observer = new ResizeObserver(layout);
   observer.observe(panel);
   window.addEventListener('resize',layout,options);
   viewport?.addEventListener('resize',layout,options);
   viewport?.addEventListener('scroll',layout,options);
 
   return {
+    get open() { return !panel.hidden; },
     show() {
-      if (!panel.open) panel.show();
+      const opening = panel.hidden;
+      panel.hidden = false;
+      if (topLayer && !panel.matches(':popover-open')) panel.showPopover();
       layout();
+      if (opening) panel.focus({preventScroll:true});
+    },
+    hide() {
+      drag = null;
+      if (topLayer && panel.matches(':popover-open')) panel.hidePopover();
+      panel.hidden = true;
     },
     destroy() {
       observer.disconnect();

@@ -247,7 +247,7 @@ async function generate(revise) {
   } finally {
     if (job === task) {
       job = null;
-      if (dialog?.open && sameChat(target)) {
+      if (floating?.open && sameChat(target)) {
         render();
         if (!status?.error) dialog.querySelector('.sa-body').scrollTop = 0;
       }
@@ -317,7 +317,7 @@ function outline(state, canArchive) {
 }
 
 function refreshChapterIndicator() {
-  if (!dialog?.open || libraryOpen || closeApiView || editorView || !sameChat(owner)) return;
+  if (!floating?.open || libraryOpen || closeApiView || editorView || !sameChat(owner)) return;
   const section = dialog.querySelector('[data-chapter-progress]');
   if (!section) return;
   const state = chapterState(owner);
@@ -568,7 +568,8 @@ function showApiView() {
     back() {
       resetApiView();
       render();
-      dialog.querySelector('[data-action="api-settings"]')?.focus();
+      body.scrollTop = 0;
+      dialog.querySelector('[data-action="api-settings"]')?.focus({preventScroll:true});
     },
   });
   body.scrollTop = 0;
@@ -662,14 +663,14 @@ async function action(key, scriptId) {
   }
   if (key === 'close') {
     if (editorView?.close) editorView.close();
-    else dialog.close();
+    else closeDialog();
     return;
   }
   if (key === 'api-settings') { showApiView(); return; }
   if (key === 'eye' || key === 'all') {
     reveal = key === 'all' ? 'all' : reveal === 'none' ? 'stage' : 'none';
     render();
-    dialog.querySelector('[data-action="eye"]')?.focus();
+    dialog.querySelector('[data-action="eye"]')?.focus({preventScroll:true});
     return;
   }
   if (!sameChat(owner)) return;
@@ -729,12 +730,33 @@ async function action(key, scriptId) {
     }
   }
   render();
-  dialog.querySelector('[data-action="' + key + '"]')?.focus();
+  dialog.querySelector('[data-action="' + key + '"]')?.focus({preventScroll:true});
+}
+
+function closeDialog() {
+  if (!floating?.open) return;
+  floating.hide();
+  refreshReferences = null;
+  generatorOpen = false;
+  editorView?.suspend?.();
+  stopEditor();
+  const form = dialog.querySelector('.sa-form');
+  try {
+    if (form) saveDraft(form);
+  } catch (error) { feedback(error.message, true); }
+  reveal = 'none';
+  resetApiView();
+  resetLibrary();
+  dialog.querySelector('.sa-body').replaceChildren();
 }
 
 function openDialog() {
   if (!dialog) {
-    dialog = document.createElement('dialog');
+    dialog = document.createElement('div');
+    dialog.hidden = true;
+    dialog.tabIndex = -1;
+    dialog.setAttribute('role','dialog');
+    dialog.setAttribute('aria-modal','false');
     dialog.className = 'sa-dialog';
     dialog.id = 'story-assistant-dialog';
     dialog.setAttribute('aria-labelledby','sa-title');
@@ -751,7 +773,7 @@ function openDialog() {
         event.stopPropagation();
         event.preventDefault();
         if (editorView?.close) editorView.close();
-        else panel.close();
+        else closeDialog();
       }
     });
     panel.addEventListener('click', event => {
@@ -773,7 +795,7 @@ function openDialog() {
           const state = readState(owner.metadata[metadataKey]), draft = draftFromForm(form);
           save(owner, {...state,draft:{...state.draft,...draft,values:templateValues(draft.template)}});
           render();
-          dialog.querySelector('[name="template"]')?.focus();
+          dialog.querySelector('[name="template"]')?.focus({preventScroll:true});
         } else {
           const nsfw = form.elements.nsfw;
           if (event.target.hasAttribute('data-adult-scene') && event.target.checked && Number(nsfw.value) === 1) {
@@ -789,30 +811,16 @@ function openDialog() {
         }
       } catch (error) { feedback(error.message,true); }
     });
-    panel.addEventListener('close', () => {
-      if (panel.open || panel !== dialog) return;
-      refreshReferences = null;
-      generatorOpen = false;
-      editorView?.suspend?.();
-      stopEditor();
-      const form = panel.querySelector('.sa-form');
-      try {
-        if (form) saveDraft(form);
-      } catch (error) { feedback(error.message, true); }
-      reveal = 'none';
-      resetApiView();
-      resetLibrary();
-      panel.querySelector('.sa-body').replaceChildren();
-    });
-    document.body.append(dialog);
     floating = attachWindow(dialog);
   }
-  if (dialog.open) { floating.show(); return; }
+  if (floating.open) { floating.show(); return; }
   owner = currentChat();
   reveal = 'none';
   paintTheme();
   render();
   floating.show();
+  // A hidden scroller can retain the previous API form's offset until it is visible.
+  dialog.querySelector('.sa-body').scrollTop = 0;
 }
 
 function chatChanged() {
@@ -830,7 +838,7 @@ function chatChanged() {
   status = null;
   reveal = 'none';
   mountLaunchers();
-  if (dialog?.open) {
+  if (floating?.open) {
     dialog.querySelector('.sa-body').replaceChildren();
     render();
   }
