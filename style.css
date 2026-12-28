@@ -140,6 +140,41 @@
 }
 .sa-models-fields { display: grid; grid-template-columns: minmax(0,1fr); gap: 10px; }
 .sa-models .sa-hint { margin: 0; }
+.sa-route-list { display: grid; gap: 4px; min-width: 0; }
+#story-assistant-dialog .sa-route button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 10px;
+  font: inherit;
+  font-weight: 400;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  touch-action: manipulation;
+}
+.sa-route button[aria-expanded]::after {
+  content: '';
+  flex: none;
+  margin: 0 4px 3px;
+  width: 7px;
+  height: 7px;
+  border: solid var(--sa-muted);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+.sa-route button[aria-expanded="true"]::after { transform: rotate(225deg); margin-block: 3px 0; }
+.sa-route-list button { --sa-button-line: var(--sa-line); }
+.sa-route-list button[aria-pressed="true"] {
+  --sa-button-bg: var(--sa-accent);
+  --sa-button-line: var(--sa-accent);
+  --sa-button-ink: var(--sa-on-accent);
+}
+.sa-route-list button[aria-pressed="true"]::after { content: '✓'; }
 .sa-field { display: grid; gap: 4px; min-inline-size: 0; font-weight: 650; }
 .sa-field small { font-weight: 400; color: var(--sa-muted); }
 #story-assistant-dialog .sa-field :is(select, textarea, input[type="text"], input[type="password"], input[type="number"]) {

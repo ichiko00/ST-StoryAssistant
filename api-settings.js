@@ -1,16 +1,41 @@
 import {apiBase, listApiModels, readApiPresets, removeApiPreset, saveApiPreset} from './openai-api.js';
 
+// A metadata refresh alone does not change the chat being edited.
+export function sameRoutingChat(target, live) {
+  return !!target && !!live && target.id === live.id && target.chat === live.chat
+    && target.ctx.characterId === live.ctx.characterId && target.ctx.groupId === live.ctx.groupId;
+}
+
+export function routeOptions(name, presets, profiles = []) {
+  const generating = name === 'profileId';
+  const options = generating
+    ? [['酒馆主 API（当前连接）',''], ...profiles.map(profile => [profile.name,String(profile.id)])]
+    : [['酒馆主 API（随正文核对）','']];
+  for (const preset of presets) options.push([preset.name + ' · ' + preset.model,generating ? 'api:' + preset.id : preset.id]);
+  return options;
+}
+
+function routeField(name, title) {
+  return `<div class="sa-field sa-route">
+    <span id="sa-${name}-label">${title}</span>
+    <button type="button" name="${name}" aria-expanded="false" aria-controls="sa-${name}-list"
+      aria-labelledby="sa-${name}-label sa-${name}-value" aria-describedby="sa-check-note"><span id="sa-${name}-value"></span></button>
+    <div class="sa-route-list" id="sa-${name}-list" role="group" aria-labelledby="sa-${name}-label" hidden></div>
+    <p class="sa-status sa-error" role="alert"></p>
+  </div>`;
+}
+
 export function mountApiSettings(container, {context, back, routing}) {
   container.innerHTML = `<section class="sa-api-settings">
     <div class="sa-library-top"><h3>管理 API</h3><button type="button" data-api-action="back">返回主页</button></div>
     <section class="sa-models" aria-label="当前聊天的模型连接">
       <div class="sa-models-fields">
-        <label class="sa-field"><span>生成剧本</span><select name="profileId" ${routing ? '' : 'disabled'}></select></label>
-        <label class="sa-field"><span>每轮剧本核对</span><select name="checkPresetId" aria-describedby="sa-check-note" ${routing ? '' : 'disabled'}></select></label>
+        ${routeField('profileId','生成剧本')}
+        ${routeField('checkPresetId','每轮剧本核对')}
       </div>
       <p class="sa-hint" id="sa-check-note">${routing ? '随正文核对不增加请求。启用主线后，自定义核对每条正文最多额外请求一次。' : '打开一段聊天后，可以为它分别选择模型连接。'}</p>
     </section>
-    <label class="sa-field">API 预设<select data-api-saved></select></label>
+    <label class="sa-field"><span>API 预设 <small>仅编辑，切换连接请点上方</small></span><select data-api-saved></select></label>
     <form class="sa-api-form">
       <label class="sa-field">预设名称<input name="name" type="text" maxlength="64" placeholder="例如：大纲模型"></label>
       <label class="sa-field">OpenAI 兼容接口地址<input name="base" type="text" placeholder="https://example.com/v1" spellcheck="false"></label>
@@ -37,11 +62,6 @@ export function mountApiSettings(container, {context, back, routing}) {
   const saved = panel.querySelector('[data-api-saved]'), models = panel.querySelector('[data-api-models]');
   const remove = panel.querySelector('[data-api-action="delete"]'), clearKey = form.elements.clearKey;
   const status = panel.querySelector('[data-api-status]');
-  const routeControls = panel.querySelectorAll('.sa-models select');
-  const selectedRoutes = {
-    profileId:routing?.draft.profileId || '',
-    checkPresetId:routing?.draft.checkPresetId || '',
-  };
   let job = null, confirming = false;
 
   function report(message = '', error = false) {
@@ -49,18 +69,77 @@ export function mountApiSettings(container, {context, back, routing}) {
     status.classList.toggle('sa-error', error);
   }
 
-  function syncRoutes(entries) {
-    const profiles = (routing?.profiles || []).map(profile => [profile.name,profile.id]);
-    for (const select of routeControls) {
-      const generating = select.name === 'profileId';
-      const chosen = selectedRoutes[select.name];
-      const options = generating ? [['酒馆主 API（当前连接）',''],...profiles] : [['酒馆主 API（随正文核对）','']];
-      for (const preset of entries) options.push([preset.name + ' · ' + preset.model,generating ? 'api:' + preset.id : preset.id]);
-      if (!options.some(([, id]) => id === chosen)) options.push(['原连接不可用，请重新选择',chosen]);
-      select.replaceChildren(...options.map(([name,id]) => new Option(name,id)));
-      select.value = chosen;
+  // Keep both pickers inside the panel, without a second native popup above the popover.
+  const routes = [...panel.querySelectorAll('.sa-route')].map(field => {
+    const toggle = field.querySelector('button'), list = field.querySelector('.sa-route-list');
+    const error = field.querySelector('[role="alert"]'), name = toggle.name;
+    let chosen = routing?.draft[name] || '';
+    toggle.disabled = !routing;
+
+    function collapse() {
+      list.hidden = true;
+      toggle.setAttribute('aria-expanded','false');
     }
-  }
+    function revealField() {
+      // Scroll only the plugin body, never the host chat.
+      const bounds = container.getBoundingClientRect(), rect = field.getBoundingClientRect();
+      container.scrollTop += Math.min(rect.top - bounds.top - 8, Math.max(0,rect.bottom - bounds.bottom + 8));
+    }
+    function refresh(entries) {
+      collapse();
+      const options = routeOptions(name,entries,routing?.profiles);
+      toggle.firstElementChild.textContent = options.find(([,id]) => id === chosen)?.[0] ?? '原连接不可用，请重新选择';
+      list.replaceChildren(...options.map(([label,id]) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.value = id;
+        button.textContent = label;
+        button.setAttribute('aria-pressed',String(chosen === id));
+        return button;
+      }));
+      if (!entries.length) {
+        const hint = document.createElement('p');
+        hint.className = 'sa-hint';
+        hint.textContent = '还没有副 API，请先在下方保存预设。';
+        list.append(hint);
+      }
+    }
+    toggle.addEventListener('click', () => {
+      if (!list.hidden) return collapse();
+      for (const route of routes) route.collapse();
+      refresh(readApiPresets());
+      list.hidden = false;
+      toggle.setAttribute('aria-expanded','true');
+      revealField();
+    });
+    list.addEventListener('click', event => {
+      const button = event.target.closest('button');
+      if (!button || !routing) return;
+      const retry = !!error.textContent;
+      error.textContent = '';
+      try {
+        if (retry || button.value !== chosen) {
+          routing.change(name,button.value,message => { error.textContent = message; });
+        }
+        chosen = button.value;
+        refresh(readApiPresets());
+      } catch (err) {
+        collapse();
+        error.textContent = err.message;
+      }
+      toggle.focus({preventScroll:true});
+      revealField();
+    });
+    field.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || list.hidden || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      collapse();
+      toggle.focus({preventScroll:true});
+      revealField();
+    });
+    return {refresh,collapse};
+  });
 
   function cancelList() {
     job?.abort();
@@ -77,7 +156,7 @@ export function mountApiSettings(container, {context, back, routing}) {
   function edit(id = '') {
     resetModels();
     const entries = readApiPresets(), current = entries.find(item => item.id === id);
-    syncRoutes(entries);
+    for (const route of routes) route.refresh(entries);
     saved.replaceChildren(new Option('新建预设',''), ...entries.map(item => new Option(item.name,item.id)));
     saved.value = current?.id || '';
     form.elements.name.value = current?.name || '';
@@ -100,16 +179,6 @@ export function mountApiSettings(container, {context, back, routing}) {
     return {name:name.value,base:base.value,model:model.value,key:key.value,clearKey:clearKey.checked,direct:transport.value === 'direct',tokenField:tokenField.value};
   }
 
-  for (const select of routeControls) select.addEventListener('change', () => {
-    if (!routing) return;
-    try {
-      routing.change(select.name,select.value);
-      selectedRoutes[select.name] = select.value;
-    } catch (error) {
-      select.value = selectedRoutes[select.name];
-      report(error.message,true);
-    }
-  });
   saved.addEventListener('change', () => edit(saved.value));
   models.addEventListener('change', () => { if (models.value) form.elements.model.value = models.value; });
   for (const key of ['base','key','transport','clearKey']) form.elements[key].addEventListener('change',resetModels);

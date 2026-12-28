@@ -6,7 +6,7 @@ import {extractSentMemory} from './context-memory.js';
 import {chapterProgress, replyHash, replySource, restartProgress, stripChapterMarkers} from './chapter-progress.js';
 import {chapterCheckMessages, readChapterDecision} from './chapter-check.js';
 import {apiCompletion, apiPreset} from './openai-api.js';
-import {mountApiSettings} from './api-settings.js';
+import {mountApiSettings, sameRoutingChat} from './api-settings.js';
 import {attachWindow} from './floating.js';
 import {createEditor, mountEditor, saveEditedPlan} from './editor.js';
 import {captureActivated, estimateTokens, loadSelected} from './materials.js';
@@ -43,15 +43,25 @@ function sameChat(a, b = currentChat()) {
   return !!a && !!b && a.id === b.id && a.metadata === b.metadata && a.chat === b.chat;
 }
 
-function save(target, state) {
+function save(target, state, reportFailure) {
   const now = currentChat();
   if (!sameChat(target, now)) throw Error('聊天已切换，本次改动未应用。');
   const saveMetadata = now.ctx.saveMetadata || now.ctx.saveMetadataDebounced;
   if (typeof saveMetadata !== 'function') throw Error('当前酒馆版本无法保存聊天元数据。');
+  const previous = now.metadata[metadataKey];
   now.metadata[metadataKey] = state;
-  Promise.resolve(saveMetadata.call(now.ctx)).catch(() => {
-    if (sameChat(now)) feedback('写入聊天存档失败，请检查酒馆存储。', true);
-  });
+  const message = '写入聊天存档失败，请检查酒馆存储。';
+  try {
+    Promise.resolve(saveMetadata.call(now.ctx)).catch(() => {
+      if (!sameChat(now) || now.metadata[metadataKey] !== state) return;
+      if (reportFailure) reportFailure(message);
+      else feedback(message,true);
+    });
+  } catch {
+    if (previous === undefined) delete now.metadata[metadataKey];
+    else now.metadata[metadataKey] = previous;
+    throw Error(message);
+  }
 }
 
 function feedback(text, error = false) {
@@ -549,23 +559,39 @@ function paintTheme() {
 
 function showApiView() {
   if (job || closeApiView) return;
+  // SillyTavern can replace chatMetadata while the same chat remains open.
+  // Rebind only for these explicit UI edits, never for pending model requests.
+  let target = owner;
+  function routingChat() {
+    const live = currentChat();
+    if (owner !== target || !sameRoutingChat(target,live)) return null;
+    if (live.metadata !== target.metadata) owner = target = live;
+    return target;
+  }
+  const active = routingChat();
   const form = dialog.querySelector('.sa-form');
   if (form) saveDraft(form);
   refreshReferences = null;
   const body = dialog.querySelector('.sa-body');
   dialog.querySelector('.sa-footer').hidden = true;
-  const target = sameChat(owner) ? owner : null;
-  const routing = target ? {
-    draft:readState(target.metadata[metadataKey]).draft,
-    profiles:profiles(target.ctx),
-    change(name, value) {
-      const state = readState(target.metadata[metadataKey]);
-      save(target,{...state,draft:{...state.draft,[name]:value}});
+  const routing = active ? {
+    draft:readState(active.metadata[metadataKey]).draft,
+    profiles:profiles(active.ctx),
+    change(name, value, reportFailure) {
+      const chat = routingChat();
+      if (!chat) throw Error('聊天已切换，请重新打开「管理 API」。');
+      const state = readState(chat.metadata[metadataKey]);
+      const view = closeApiView;
+      save(chat,{...state,draft:{...state.draft,[name]:value}},message => {
+        if (view === closeApiView) reportFailure(message);
+        else feedback(message,true);
+      });
     },
   } : null;
   closeApiView = mountApiSettings(body, {
     context, routing,
     back() {
+      routingChat();
       resetApiView();
       render();
       body.scrollTop = 0;

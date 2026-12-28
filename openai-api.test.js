@@ -2,11 +2,34 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {apiBase, apiCompletion, listApiModels, readApiPresets, removeApiPreset, saveApiPreset} from './openai-api.js';
+import {routeOptions, sameRoutingChat} from './api-settings.js';
 
 const headers = {getRequestHeaders:() => ({'X-CSRF-Token':'local-test'})};
 const agentPlan = 'https://ark.cn-beijing.volces.com/api/plan/v3';
 const codingPlan = 'https://ark.cn-beijing.volces.com/api/coding/v3';
 const messages = [{role:'user',content:'fixture'}];
+
+test('routing tolerates refreshed metadata but cannot write into a different chat, character or group', () => {
+  const target = {id:'a',chat:[],metadata:{},ctx:{characterId:1,groupId:null}};
+  const refreshed = {...target,metadata:{...target.metadata},ctx:{...target.ctx}};
+  assert.ok(sameRoutingChat(target,refreshed));
+  for (const changed of [null,{...refreshed,id:'b'},{...refreshed,chat:[]},
+    {...refreshed,ctx:{...target.ctx,characterId:2}},{...refreshed,ctx:{...target.ctx,groupId:1}}]) {
+    assert.equal(sameRoutingChat(target,changed),false);
+  }
+});
+
+test('generation and chapter checks use distinct preset identifiers and keep the main API available', () => {
+  const presets = [{id:'a',name:'副连接',model:'demo',key:'private'}];
+  const profiles = [{name:'酒馆连接',id:'p'}];
+  assert.deepEqual(routeOptions('profileId',presets,profiles),[
+    ['酒馆主 API（当前连接）',''],['酒馆连接','p'],['副连接 · demo','api:a'],
+  ]);
+  assert.deepEqual(routeOptions('checkPresetId',presets,profiles),[
+    ['酒馆主 API（随正文核对）',''],['副连接 · demo','a'],
+  ]);
+  assert.deepEqual(routeOptions('checkPresetId',[]),[['酒馆主 API（随正文核对）','']]);
+});
 
 test('normalizes copied URLs without changing provider-specific paths', () => {
   assert.equal(apiBase(agentPlan + '/chat/completions/'),agentPlan);
