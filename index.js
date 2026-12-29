@@ -24,7 +24,9 @@ let themePreference;
 const eye = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>';
 
 let enabled = false, timer, mountTimer, dialog, owner, job, status = null, reveal = 'none';
-const removers = [], launchers = [];
+const removers = [];
+const activeInstance = Symbol.for('ST-StoryAssistant.active');
+let wandEntry;
 const registeredFormatters = new WeakSet();
 let libraryOpen = false, libraryItem = '', libraryReveal = false, libraryDelete = false;
 let requestOwner = null, memorySnapshot = null, chapterTurn = null, closeApiView = null;
@@ -863,17 +865,26 @@ function chatChanged() {
   resetLibrary();
   status = null;
   reveal = 'none';
-  mountLaunchers();
+  mountWand();
   if (floating?.open) {
     dialog.querySelector('.sa-body').replaceChildren();
     render();
   }
 }
 
-function mountLaunchers() {
+// Older versions could leave several settings rows across the two columns.
+function clearLaunchers(keep) {
+  for (const entry of document.querySelectorAll('#story-assistant-wand, #story-assistant-settings')) {
+    if (entry !== keep) entry.remove();
+  }
+}
+
+function mountWand() {
   if (!enabled) return;
-  const wand = document.querySelector('#extensionsMenu') || document.querySelector('#extensions_menu');
-  if (wand && !wand.querySelector('#story-assistant-wand')) {
+  clearLaunchers(wandEntry);
+  const menu = document.getElementById('extensionsMenu') || document.getElementById('extensions_menu');
+  if (!menu) return;
+  if (!wandEntry) {
     const entry = document.createElement('div');
     entry.id = 'story-assistant-wand';
     entry.className = 'list-group-item flex-container flexGap5 interactable';
@@ -887,33 +898,25 @@ function mountLaunchers() {
         entry.click();
       }
     });
-    wand.append(entry);
-    launchers.push(entry);
+    wandEntry = entry;
   }
 
-  const settings = document.querySelector('#extensions_settings2') || document.querySelector('#extensions_settings');
-  if (settings && !settings.querySelector('#story-assistant-settings')) {
-    const panel = document.createElement('div');
-    panel.id = 'story-assistant-settings';
-    panel.className = 'extension_container';
-    panel.innerHTML = '<div class="inline-drawer-header sa-settings-entry"><strong>剧本管家</strong><button type="button" class="menu_button">打开</button></div>';
-    panel.querySelector('button').addEventListener('click', openDialog);
-    settings.append(panel);
-    launchers.push(panel);
-  }
+  if (!menu.contains(wandEntry)) menu.append(wandEntry);
 }
 
 export function enable() {
-  if (enabled) return;
+  // Two script URLs for the same plugin must not register two sets of listeners.
+  if (enabled || document[activeInstance]) return;
+  document[activeInstance] = true;
   enabled = true;
-  function waitForLaunchers(attempt = 0) {
+  function waitForWand(attempt = 0) {
     if (!enabled) return;
-    mountLaunchers();
-    if (attempt < 60 && (!document.getElementById('story-assistant-wand') || !document.getElementById('story-assistant-settings'))) {
-      mountTimer = setTimeout(() => waitForLaunchers(attempt + 1), 500);
+    mountWand();
+    if (attempt < 60 && !wandEntry?.isConnected) {
+      mountTimer = setTimeout(() => waitForWand(attempt + 1), 500);
     }
   }
-  waitForLaunchers();
+  waitForWand();
   function initialize(attempt = 0) {
     if (!enabled) return;
     const ctx = context();
@@ -968,13 +971,15 @@ export function enable() {
     listen('MESSAGE_SWIPED', historyChanged);
     listen('MAIN_API_CHANGED', clearStoryMemory);
     listen('CHAT_CHANGED', chatChanged);
-    listen('APP_READY', mountLaunchers);
+    listen('APP_READY', mountWand);
   }
   initialize();
 }
 
 export function disable() {
+  if (!enabled) return;
   enabled = false;
+  delete document[activeInstance];
   stopEditor();
   suspendedDrafts.clear();
   refreshReferences = null;
@@ -988,7 +993,8 @@ export function disable() {
   clearTimeout(mountTimer);
   cancelJob();
   removers.splice(0).forEach(remove => remove());
-  launchers.splice(0).forEach(element => element.remove());
+  clearLaunchers();
+  wandEntry = null;
   dialog?.remove();
   dialog = null;
   owner = null;
